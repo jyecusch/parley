@@ -1,4 +1,4 @@
-import { FONT_HOSTS, isUuid } from "@parley/domain"
+import { FONT_HOSTS, isPageHost, isUuid, pageHostServes } from "@parley/domain"
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry"
 import { handle } from "./server/app.ts"
 
@@ -41,8 +41,19 @@ const formFrameAncestors = async (request: Request, formId: string): Promise<str
   }
 }
 
+/** This server's own host, from the address it's told people reach it at. */
+const publicHost = (): string => {
+  const url = process.env.PORTLESS_URL ?? process.env.BETTER_AUTH_URL
+  return url ? new URL(url).host : ""
+}
+
 export default createServerEntry({
   async fetch(request, options) {
+    const { host, pathname } = new URL(request.url)
+    // A sending domain's page subdomain serves what its emails link to, and nothing else.
+    if (isPageHost(host, publicHost()) && !pageHostServes(pathname)) {
+      return new Response("Not found", { status: 404, headers: SECURITY_HEADERS })
+    }
     const response = await handler.fetch(request, options)
     const headers = new Headers(response.headers)
     const form = FORM_PAGE.exec(new URL(request.url).pathname)

@@ -12,6 +12,7 @@ import { Cause, Context, Duration, Effect, Layer, Ref, Schema } from "effect"
 import { type MergeValues, renderEmail } from "../email/render.ts"
 import { Mailer, type OutgoingEmail, type SentEmail } from "../mail/mailer.ts"
 import { styleSentWith } from "./broadcasts.ts"
+import { PageSubdomains } from "./page-subdomains.ts"
 import type { SendAs } from "./sending.ts"
 import { classifySqlError } from "./sql-errors.ts"
 import { UnsubscribeLinks } from "./unsubscribe-links.ts"
@@ -59,6 +60,7 @@ export class BroadcastSender extends Context.Service<
       const db = yield* Database
       const mailer = yield* Mailer
       const links = yield* UnsubscribeLinks
+      const pages = yield* PageSubdomains
       const lastTeam = yield* Ref.make("")
       const batchesTable = schema.broadcastBatches
       const recipientsTable = schema.broadcastRecipients
@@ -149,6 +151,8 @@ export class BroadcastSender extends Context.Service<
                 .for("update"),
             )
             const sender = broadcast.sentAs as SendAs | null
+            // The page subdomain was chosen when the broadcast started; a long send asks again.
+            const pageOrigin = yield* pages.live(sender?.pageOrigin)
             const ready: Array<{ recipient: (typeof recipients)[number]; email: OutgoingEmail }> = []
             const failedIds: string[] = []
             for (const recipient of recipients) {
@@ -163,7 +167,7 @@ export class BroadcastSender extends Context.Service<
                 broadcastId: broadcast.id as BroadcastId,
                 test: false,
               })
-              const urls = links.urls(token)
+              const urls = links.urls(token, pageOrigin)
               const merge = recipient.merge
               const values: MergeValues = {
                 first_name: merge.first_name ?? "",
@@ -190,8 +194,8 @@ export class BroadcastSender extends Context.Service<
                   from: sender.from,
                   ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
                   subject: rendered.subject,
-                  html: rendered.html,
-                  text: rendered.text,
+                  html: pages.relocate(rendered.html, pageOrigin),
+                  text: pages.relocate(rendered.text, pageOrigin),
                   // RFC 8058: mail apps can unsubscribe in one click, without opening anything.
                   headers: {
                     "List-Unsubscribe": `<${urls.oneClick}>`,

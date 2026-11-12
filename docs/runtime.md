@@ -44,3 +44,11 @@ The [form runtime](../packages/core/src/services/form-runtime-live.ts) handles a
 - The [embed script](../apps/web/public/embed.js) owns host-page tracking options. Remembered tracking and click-id capture require explicit site opt-in; do not silently enable them or collect click ids on hosted forms.
 
 Provider webhooks require signature verification. Unsubscribe and confirmation links require their scoped signed tokens. Keep these public routes' access rules explicit rather than assuming the operation exposure manifest covers them. [Form tests](../packages/core/test/forms.test.ts) cover their state transitions and protections.
+
+## Page subdomains
+
+A sending domain's page subdomain (`go.<domain>`) serves what its emails link to, so every address in an email matches the sender's domain. The host that serves Parley routes the name here and holds its certificate; `PAGE_SUBDOMAIN_TARGET` is the name the host gives for the team's CNAME.
+
+- A page subdomain serves only the [paths an email links to](../packages/domain/src/page-subdomain.ts): the confirmation page, the unsubscribe page, hosted images, and the requests those pages make. Sign-in, the app, the API, and MCP answer 404 there. Add a path only when an email links to it.
+- On a page subdomain, a link or image is answered only for the team that owns its sending domain. Keep that check on every route the page subdomain serves. A page host that is no team's any more answers for any signed link or image: sent emails carry its addresses, and they must outlive the sending domain.
+- A page subdomain counts as found only when it answers a fresh challenge over HTTPS with this server's proof, without redirecting. Emails use it while it is found and still answering, and the public address otherwise. Addresses on the public address must keep working: sent emails carry them.

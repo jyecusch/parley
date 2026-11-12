@@ -17,6 +17,7 @@ import type { Invitations } from "../services/invitations.ts"
 import type { MemberChanges } from "../services/member-changes.ts"
 import type { Members } from "../services/members.ts"
 import type { Notes } from "../services/notes.ts"
+import type { PageSubdomains } from "../services/page-subdomains.ts"
 import type { RateLimiter } from "../services/rate-limiter.ts"
 import type { SavedViews } from "../services/saved-views.ts"
 import type { Segments } from "../services/segments.ts"
@@ -72,6 +73,7 @@ export type OperationServices =
   | Templates
   | Broadcasts
   | Mailer
+  | PageSubdomains
   | UnsubscribeLinks
   | RateLimiter
   | EmailImages

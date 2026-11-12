@@ -50,6 +50,7 @@ import { Broadcasts } from "../services/broadcasts.ts"
 import { Contacts } from "../services/contacts.ts"
 import { EmailStyles } from "../services/email-styles.ts"
 import { Members } from "../services/members.ts"
+import { PageSubdomains } from "../services/page-subdomains.ts"
 import { RateLimiter } from "../services/rate-limiter.ts"
 import { Segments } from "../services/segments.ts"
 import { Sending } from "../services/sending.ts"
@@ -307,6 +308,7 @@ export const testSend = (principal: Principal, input: OperationInput<typeof test
       const sending = yield* Sending
       const mailer = yield* Mailer
       const links = yield* UnsubscribeLinks
+      const pages = yield* PageSubdomains
       const member = yield* proveMemberOf(principal, team)
       const canRead = yield* proveCanReadRecords(member)
       yield* proveCanWriteEmail(member)
@@ -331,7 +333,7 @@ export const testSend = (principal: Principal, input: OperationInput<typeof test
         broadcastId: found.id,
         test: true,
       })
-      const urls = links.urls(token)
+      const urls = links.urls(token, sender.pageOrigin)
       const look = yield* (yield* EmailStyles).renderStyle(team.value, found.styleId)
       const rendered = renderEmail(
         found,
@@ -350,8 +352,8 @@ export const testSend = (principal: Principal, input: OperationInput<typeof test
           from: sender.from,
           ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
           subject: `[Test] ${rendered.subject}`,
-          html: rendered.html,
-          text: rendered.text,
+          html: pages.relocate(rendered.html, sender.pageOrigin),
+          text: pages.relocate(rendered.text, sender.pageOrigin),
           headers: { "List-Unsubscribe": `<${urls.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
         })),
       )

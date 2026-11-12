@@ -5,6 +5,7 @@ import type {
   FormAppearance,
   FormContent,
   FormId,
+  TeamId,
 } from "@parley/domain"
 import type { Challenge } from "altcha-lib"
 import { Context, type Effect } from "effect"
@@ -98,11 +99,20 @@ export class FormRuntime extends Context.Service<
       input: SubmissionInput,
       visitor: Visitor,
     ) => Effect.Effect<SubmissionOutcome, DatabaseUnavailable>
-    readonly confirm: (token: string, visitor: Visitor) => Effect.Effect<ConfirmationPage, DatabaseUnavailable>
+    /** With `withinTeam` (a request on a page subdomain), a link for another team's form is invalid. */
+    readonly confirm: (
+      token: string,
+      visitor: Visitor,
+      withinTeam?: TeamId,
+    ) => Effect.Effect<ConfirmationPage, DatabaseUnavailable>
     /**
      * The look of the form a confirmation link is for, without confirming: the page is drawn in
-     * it before the browser confirms. Undefined for a link that isn't ours or has expired.
+     * it before the browser confirms. Undefined for a link that isn't ours or has expired, or,
+     * with `withinTeam`, is for another team's form.
      */
-    readonly look: (token: string) => Effect.Effect<FormAppearance | undefined, DatabaseUnavailable>
+    readonly look: (
+      token: string,
+      withinTeam?: TeamId,
+    ) => Effect.Effect<FormAppearance | undefined, DatabaseUnavailable>
   }
 >()("@parley/core/FormRuntime") {}

@@ -41,8 +41,14 @@ export class UnsubscribeLinks extends Context.Service<
   {
     /** The token for a link. */
     readonly sign: (facts: UnsubscribeLinkFacts) => string
-    /** The public page for a token, and the one-click address for List-Unsubscribe. */
-    readonly urls: (token: string) => { readonly page: string; readonly oneClick: string }
+    /**
+     * The public page for a token, and the one-click address for List-Unsubscribe: on the sending
+     * domain's page subdomain when `pageOrigin` names one, else on the public address.
+     */
+    readonly urls: (
+      token: string,
+      pageOrigin?: string | null | undefined,
+    ) => { readonly page: string; readonly oneClick: string }
     /** Used only by the UnsubscribeLinkValid prover. */
     readonly read: (token: string) => UnsubscribeLinkFacts | undefined
   }
@@ -81,8 +87,8 @@ export class UnsubscribeLinks extends Context.Service<
           const body = encode(JSON.stringify(payload))
           return `${body}.${mac(body).toString("base64url")}`
         },
-        urls: (token) => {
-          const origin = base.replace(/\/$/, "")
+        urls: (token, pageOrigin) => {
+          const origin = pageOrigin ?? base.replace(/\/$/, "")
           return { page: `${origin}/unsubscribe/${token}`, oneClick: `${origin}/api/unsubscribe/${token}` }
         },
         read: (token) => {

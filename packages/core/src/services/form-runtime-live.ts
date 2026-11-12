@@ -11,6 +11,7 @@ import {
   mergeAppearance,
   readAnswers,
   type StoredConsent,
+  type TeamId,
   UTM_PARAMETER,
 } from "@parley/domain"
 import { and, eq, inArray, isNull, sql } from "drizzle-orm"
@@ -158,6 +159,25 @@ export const FormRuntimeLive = Layer.effect(
         Effect.as(true),
         Effect.catchTag("RequestsTooFrequent", () => Effect.succeed(false)),
       )
+
+    /**
+     * The submission a confirmation link is for. None when the link isn't ours or has expired, or,
+     * on a page subdomain, when the submission is to another team's form.
+     */
+    const confirmable = (token: string, withinTeam: TeamId | undefined) =>
+      Effect.gen(function* () {
+        const submissionId = yield* tokens.readConfirm(token, Date.now())
+        if (!submissionId || !withinTeam) return submissionId
+        const [row] = yield* run(
+          db.query((d) =>
+            d
+              .select({ teamId: schema.formSubmissions.teamId })
+              .from(schema.formSubmissions)
+              .where(eq(schema.formSubmissions.id, submissionId)),
+          ),
+        )
+        return row?.teamId === withinTeam ? submissionId : undefined
+      })
 
     return FormRuntime.of({
       render: (formId, context) =>
@@ -374,9 +394,9 @@ export const FormRuntimeLive = Layer.effect(
           return accepted
         }),
 
-      look: (token) =>
+      look: (token, withinTeam) =>
         Effect.gen(function* () {
-          const submissionId = yield* tokens.readConfirm(token, Date.now())
+          const submissionId = yield* confirmable(token, withinTeam)
           if (!submissionId) return undefined
           const [row] = yield* run(
             db.query((d) =>
@@ -395,9 +415,9 @@ export const FormRuntimeLive = Layer.effect(
           )
           return row ? (row.content as FormContent).appearance : undefined
         }),
-      confirm: (token, visitor) =>
+      confirm: (token, visitor, withinTeam) =>
         Effect.gen(function* () {
-          const submissionId = yield* tokens.readConfirm(token, Date.now())
+          const submissionId = yield* confirmable(token, withinTeam)
           if (!submissionId) return { kind: "invalid" } as const
           const outcome = yield* processor.apply(submissionId, visitor)
           if (outcome === "missing") return { kind: "invalid" } as const

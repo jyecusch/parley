@@ -8,11 +8,12 @@ import {
   implementations,
   type Members,
   type OperationServices,
+  type PageSubdomains,
   RateLimiter,
   readFile,
   receiveDeliveryEvent,
   type Subscriptions,
-  type UnsubscribeLinks,
+  UnsubscribeLinks,
   unsubscribeApply,
   unsubscribePage,
 } from "@parley/core"
@@ -22,13 +23,14 @@ import {
   type HttpOperationName,
   httpOperationNames,
   UnsubscribeChange,
-  type UnsubscribeLinkInvalid,
+  UnsubscribeLinkInvalid,
   type UnsubscribePage,
 } from "@parley/domain"
 import { toPublicError } from "@parley/errors"
 import { Duration, Effect, Layer, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
+import { pageScopeOf, teamOfScope } from "./page-subdomains.ts"
 import { errorBody } from "./respond.ts"
 
 interface DecodedRequest {
@@ -216,12 +218,13 @@ export const FileRoutesLive = HttpRouter.use((router) =>
 
     // Email images (D120) are public: recipients aren't signed in. The id is unguessable, and an
     // image never changes once uploaded, so it can be cached for good.
-    const images = yield* Effect.context<EmailImages>()
+    const images = yield* Effect.context<EmailImages | PageSubdomains>()
     yield* router.add("GET", "/i/:id", (request) =>
       Effect.gen(function* () {
         const emailImages = yield* EmailImages
         const id = new URL(request.url, "http://parley").pathname.replace(/^\/i\//, "")
-        const file = yield* emailImages.read(id)
+        const scope = yield* pageScopeOf(request)
+        const file = yield* emailImages.read(id, teamOfScope(scope))
         if (!file) return HttpServerResponse.text("Not found", { status: 404 })
         return HttpServerResponse.uint8Array(file.bytes, {
           contentType: file.contentType,
@@ -249,7 +252,7 @@ const decodeChange = Schema.decodeUnknownOption(UnsubscribeChange)
  */
 export const UnsubscribeRoutesLive = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const services = yield* Effect.context<Subscriptions | UnsubscribeLinks | RateLimiter>()
+    const services = yield* Effect.context<Subscriptions | UnsubscribeLinks | RateLimiter | PageSubdomains>()
     const tokenOf = (request: HttpServerRequest.HttpServerRequest) =>
       // Tokens are base64url and a dot, so they're never URL-encoded; a malformed % is just an invalid token.
       new URL(request.url, "http://parley").pathname.replace(/^\/api\/unsubscribe\//, "")
@@ -257,7 +260,7 @@ export const UnsubscribeRoutesLive = HttpRouter.use((router) =>
       effect: Effect.Effect<
         UnsubscribePage,
         UnsubscribeLinkInvalid | DatabaseUnavailable,
-        Subscriptions | UnsubscribeLinks
+        Subscriptions | UnsubscribeLinks | PageSubdomains
       >,
     ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
       effect.pipe(
@@ -289,8 +292,27 @@ export const UnsubscribeRoutesLive = HttpRouter.use((router) =>
         ),
         Effect.provide(services),
       )
+    /**
+     * On a page subdomain, a link is answered only for the team that owns its sending domain; any
+     * other reads as a link that isn't ours.
+     */
+    const onItsHost = (
+      request: HttpServerRequest.HttpServerRequest,
+      effect: Effect.Effect<
+        UnsubscribePage,
+        UnsubscribeLinkInvalid | DatabaseUnavailable,
+        Subscriptions | UnsubscribeLinks
+      >,
+    ) =>
+      Effect.gen(function* () {
+        const scope = yield* pageScopeOf(request)
+        if (scope === "any") return yield* effect
+        const facts = (yield* UnsubscribeLinks).read(tokenOf(request))
+        if (facts?.teamId !== scope) return yield* new UnsubscribeLinkInvalid()
+        return yield* effect
+      })
     yield* router.add("GET", "/api/unsubscribe/*", (request) =>
-      limited(tokenOf(request), answer(unsubscribePage(tokenOf(request)))),
+      limited(tokenOf(request), answer(onItsHost(request, unsubscribePage(tokenOf(request))))),
     )
     yield* router.add("POST", "/api/unsubscribe/*", (request) =>
       Effect.gen(function* () {
@@ -302,7 +324,13 @@ export const UnsubscribeRoutesLive = HttpRouter.use((router) =>
         return yield* limited(
           tokenOf(request),
           answer(
-            unsubscribeApply(tokenOf(request), change && change._tag === "Some" ? change.value : { kind: "one-click" }),
+            onItsHost(
+              request,
+              unsubscribeApply(
+                tokenOf(request),
+                change && change._tag === "Some" ? change.value : { kind: "one-click" },
+              ),
+            ),
           ),
         )
       }),

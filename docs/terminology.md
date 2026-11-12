@@ -54,7 +54,7 @@ Use these names consistently in code, UI, messages, and docs. Do not invent syno
 | Broadcast / draft / template | One marketing email and its recipients/results / an unsent broadcast / reusable starting content. Do not call a broadcast a campaign. |
 | Email style | Reusable email appearance; distinct from a content template. |
 | Sender / default sender | A sending name/address, reply-to and legal details / the team's initial choice. |
-| Sending domain / link subdomain | A DNS-verified sending domain / the subdomain its email links use. Neither is a company's domain. |
+| Sending domain / link subdomain / page subdomain | A DNS-verified sending domain / the subdomain the email provider redirects its tracked links through (`links.acme.com`) / the subdomain where Parley serves the pages and images its emails link to (`go.acme.com`). None is a company's domain. |
 | DNS record / footer | A DNS host entry / the sender details and unsubscribe information appended to email. |
 | Topic / subscriber | A kind of marketing email / a contact who joined an opt-in topic. Do not call a subscriber a member. |
 | Subscription status / unsubscribe link | Whether marketing email is allowed / the signed link for leaving a topic or all email. |

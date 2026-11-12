@@ -25,6 +25,7 @@ import { Invitations } from "./services/invitations.ts"
 import { MemberChanges } from "./services/member-changes.ts"
 import { Members } from "./services/members.ts"
 import { Notes } from "./services/notes.ts"
+import { PageSubdomains } from "./services/page-subdomains.ts"
 import { ProviderPacing } from "./services/provider-pacing.ts"
 import { Purge } from "./services/purge.ts"
 import { RateLimiter } from "./services/rate-limiter.ts"
@@ -57,6 +58,7 @@ export { FileStore } from "./services/file-store.ts"
 export * from "./services/form-runtime.ts"
 export { Forms } from "./services/forms.ts"
 export type { Members } from "./services/members.ts"
+export { CnameLookup, PageProofRequest, PageSubdomains } from "./services/page-subdomains.ts"
 export { RateLimiter } from "./services/rate-limiter.ts"
 export type { Subscriptions } from "./services/subscriptions.ts"
 export { UnsubscribeLinks } from "./services/unsubscribe-links.ts"
@@ -94,7 +96,11 @@ const Services = Layer.mergeAll(
   BroadcastSender.layer,
   DeliveryEvents.layer,
   Imports.layer,
-).pipe(Layer.provideMerge(Layer.mergeAll(UnsubscribeLinks.layer, RateLimiter.layer, MemberChanges.layer)))
+).pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(UnsubscribeLinks.layer, RateLimiter.layer, MemberChanges.layer, PageSubdomains.layer),
+  ),
+)
 
 /** Forms (D144–D150), built on the services: their submissions write contacts as any change does. */
 const formsLive = (outside: Layer.Layer<Turnstile | EmailChecks>) =>

@@ -15,8 +15,13 @@ const lookOf = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<FormAppearance | null> => {
     // Server only: the app itself, asked in-process, as server.ts does for a form's sites.
     const { handle } = await import("../server/app.ts")
+    const { getRequestHeader } = await import("@tanstack/react-start/server")
+    // Asked as the visitor asked: on a page subdomain, only its own team's form answers.
+    const host = getRequestHeader("host")
     const response = await handle(
-      new Request(new URL(`/api/forms/confirm/${encodeURIComponent(data)}`, "http://parley.internal")),
+      new Request(new URL(`/api/forms/confirm/${encodeURIComponent(data)}`, "http://parley.internal"), {
+        headers: host ? { host } : {},
+      }),
     )
     if (!response.ok) return null
     return ((await response.json()) as { appearance: FormAppearance }).appearance

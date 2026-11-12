@@ -1,7 +1,8 @@
-import { FormRuntime, type SubmissionInput, type Visitor } from "@parley/core"
+import { FormRuntime, type PageSubdomains, type SubmissionInput, type Visitor } from "@parley/core"
 import { AppearanceOverride, type DatabaseUnavailable } from "@parley/domain"
 import { Config, Effect, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { pageScopeOf, teamOfScope } from "./page-subdomains.ts"
 
 /*
  * The public side of forms (D144): what a form's page asks of the server. Nobody signs in; the
@@ -92,10 +93,14 @@ const invalidBody = () =>
 
 export const FormRoutesLive = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const services = yield* Effect.context<FormRuntime>()
+    const services = yield* Effect.context<FormRuntime | PageSubdomains>()
     const ipHeader = yield* Config.String("IP_ADDRESS_HEADER").pipe(Config.withDefault(""), Effect.orDie)
     const run = <R>(
-      effect: Effect.Effect<HttpServerResponse.HttpServerResponse, DatabaseUnavailable, FormRuntime | R>,
+      effect: Effect.Effect<
+        HttpServerResponse.HttpServerResponse,
+        DatabaseUnavailable,
+        FormRuntime | PageSubdomains | R
+      >,
     ): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
       effect.pipe(
         Effect.catchTag("DatabaseUnavailable", () => Effect.succeed(unavailable())),
@@ -150,7 +155,8 @@ export const FormRoutesLive = HttpRouter.use((router) =>
         Effect.gen(function* () {
           const path = yield* HttpRouter.schemaPathParams(ConfirmPath).pipe(Effect.option)
           if (path._tag === "None") return notFound()
-          const appearance = yield* (yield* FormRuntime).look(path.value.token)
+          const scope = yield* pageScopeOf(yield* HttpServerRequest.HttpServerRequest)
+          const appearance = yield* (yield* FormRuntime).look(path.value.token, teamOfScope(scope))
           return appearance ? json({ appearance }) : notFound()
         }),
       ),
@@ -164,7 +170,12 @@ export const FormRoutesLive = HttpRouter.use((router) =>
           const path = yield* HttpRouter.schemaPathParams(ConfirmPath).pipe(Effect.option)
           if (path._tag === "None") return notFound()
           const request = yield* HttpServerRequest.HttpServerRequest
-          const page = yield* (yield* FormRuntime).confirm(path.value.token, visitorOf(request, ipHeader))
+          const scope = yield* pageScopeOf(request)
+          const page = yield* (yield* FormRuntime).confirm(
+            path.value.token,
+            visitorOf(request, ipHeader),
+            teamOfScope(scope),
+          )
           return page.kind === "invalid" ? json(page, 404) : json(page)
         }),
       ),

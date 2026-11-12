@@ -163,7 +163,9 @@ export class FormSubmissions extends Context.Service<
           // Publishing refuses double opt-in without a ready sender; one removed since leaves it waiting.
           if (!sender) return yield* Effect.logWarning(`form confirmation for ${submission.id} not sent: no sender`)
           const expiresAt = Date.now() + Duration.toMillis(CONFIRM_LINK_AGE)
-          const link = `${base.replace(/\/$/, "")}/f/confirm/${yield* tokens.signConfirm(submission.id, expiresAt)}`
+          // On the sender's page subdomain when it has one, so the link matches the address it's from.
+          const origin = sender.pageOrigin ?? base.replace(/\/$/, "")
+          const link = `${origin}/f/confirm/${yield* tokens.signConfirm(submission.id, expiresAt)}`
           const consent = submission.consent as StoredConsent
           const topics = consent.consents.filter((entry) => entry.ticked).map((entry) => entry.topicName)
           const what = content.title || row.formName

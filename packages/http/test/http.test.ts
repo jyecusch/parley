@@ -1,14 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest"
-import { BetterAuth, CoreLive, Users } from "@parley/core"
-import { httpOperationNames, operationExposures, type UserId } from "@parley/domain"
+import { BetterAuth, CoreLive, UnsubscribeLinks, Users } from "@parley/core"
+import { httpOperationNames, operationExposures, type TeamId, type UserId } from "@parley/domain"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
-import { ApiRoutesLive, AuthRoutesLive, FailureResponsesLive, FileRoutesLive } from "../src/index.ts"
+import {
+  ApiRoutesLive,
+  AuthRoutesLive,
+  FailureResponsesLive,
+  FileRoutesLive,
+  PageSubdomainRoutesLive,
+  UnsubscribeRoutesLive,
+} from "../src/index.ts"
 
-const AppLive = Layer.mergeAll(ApiRoutesLive, AuthRoutesLive, FileRoutesLive, FailureResponsesLive).pipe(
-  Layer.provide(CoreLive),
-  Layer.provide(HttpServer.layerServices),
-)
+const AppLive = Layer.mergeAll(
+  ApiRoutesLive,
+  AuthRoutesLive,
+  FileRoutesLive,
+  UnsubscribeRoutesLive,
+  PageSubdomainRoutesLive,
+  FailureResponsesLive,
+).pipe(Layer.provide(CoreLive), Layer.provide(HttpServer.layerServices))
 const { handler, dispose } = HttpRouter.toWebHandler(AppLive, { disableLogger: true })
 const runtime = ManagedRuntime.make(CoreLive)
 
@@ -268,6 +279,85 @@ describe("email images", () => {
     for (const unknown of [`/i/${crypto.randomUUID()}`, "/i/not-an-id", "/i/..%2F..%2Fapi"]) {
       expect((await handler(new Request(`${base}${unknown}`))).status, unknown).toBe(404)
     }
+  })
+})
+
+describe("page subdomains", () => {
+  it("answers a page host with its proof, and the server's own address with nothing", async () => {
+    const proofOn = async (host: string, challenge: string) => {
+      const response = await handler(
+        new Request(`${base}/api/page-subdomain?challenge=${challenge}`, { headers: { host } }),
+      )
+      return { status: response.status, proof: await response.text() }
+    }
+    const challenge = crypto.randomUUID()
+    const acme = await proofOn("go.acme.example", challenge)
+    expect(acme.status).toBe(200)
+    expect(acme.proof).toMatch(/^[0-9a-f]{64}$/)
+    // The proof is for the host asked on and the challenge sent, so neither another page
+    // subdomain's answer nor an old one can stand in for it.
+    expect((await proofOn("go.other.example", challenge)).proof).not.toBe(acme.proof)
+    expect((await proofOn("go.acme.example", crypto.randomUUID())).proof).not.toBe(acme.proof)
+    expect((await proofOn("go.acme.example", "short")).status).toBe(404)
+    expect(
+      (await handler(new Request(`${base}/api/page-subdomain`, { headers: { host: "go.acme.example" } }))).status,
+    ).toBe(404)
+    expect((await handler(new Request(`${base}/api/page-subdomain?challenge=${challenge}`))).status).toBe(404)
+  })
+
+  it("serves a team's image and unsubscribe link on its own page subdomain, and never another team's", async () => {
+    const acmeDomain = `send-${crypto.randomUUID().slice(0, 8)}.example.com`
+    const globexDomain = `send-${crypto.randomUUID().slice(0, 8)}.example.com`
+    const globex = await runtime.runPromise(
+      Effect.gen(function* () {
+        const auth = yield* BetterAuth
+        const session = yield* Effect.tryPromise(() => auth.api.getSession({ headers: new Headers({ cookie }) })).pipe(
+          Effect.orDie,
+        )
+        const team = yield* Effect.tryPromise(() =>
+          auth.api.createOrganization({
+            body: { name: "Globex", slug: `globex-${suffix}`, userId: session?.user.id ?? "" },
+          }),
+        ).pipe(Effect.orDie)
+        return team?.id ?? ""
+      }),
+    )
+    for (const [team, domain] of [
+      [teamId, acmeDomain],
+      [globex, globexDomain],
+    ]) {
+      expect((await call("POST", `/api/v1/teams/${team}/sending-domains`, { body: { domain } })).status).toBe(200)
+    }
+    const on = (host: string, path: string) => handler(new Request(`${base}${path}`, { headers: { host } }))
+
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+    const uploaded = await call("POST", `/api/v1/teams/${teamId}/email-images`, { body: { image } })
+    const imagePath = new URL(uploaded.body.url as string).pathname
+    expect((await on(`go.${acmeDomain}`, imagePath)).status).toBe(200)
+    expect((await on(`go.${globexDomain}`, imagePath)).status).toBe(404)
+    // A page host that's no team's any more still serves: sent emails carry its addresses.
+    expect((await on("go.nobody.example.com", imagePath)).status).toBe(200)
+
+    const token = await runtime.runPromise(
+      Effect.gen(function* () {
+        return (yield* UnsubscribeLinks).sign({
+          teamId: teamId as TeamId,
+          contactId: null,
+          topicId: null,
+          broadcastId: null,
+          test: true,
+        })
+      }),
+    )
+    const link = `/api/unsubscribe/${token}`
+    expect((await handler(new Request(`${base}${link}`))).status).toBe(200)
+    expect((await on(`go.${acmeDomain}`, link)).status).toBe(200)
+    expect((await on(`go.${globexDomain}`, link)).status).toBe(404)
+    expect((await on("go.nobody.example.com", link)).status).toBe(200)
+    // One-click unsubscribe (a POST with no body) follows the same rule.
+    const post = (host: string) => handler(new Request(`${base}${link}`, { method: "POST", headers: { host } }))
+    expect((await post(`go.${globexDomain}`)).status).toBe(404)
+    expect((await post(`go.${acmeDomain}`)).status).toBe(200)
   })
 })
 

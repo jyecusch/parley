@@ -7,7 +7,7 @@ import {
   ImageUrlUnreachable,
   type TeamId,
 } from "@parley/domain"
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { Context, Effect, Layer } from "effect"
 import type { SqlError } from "effect/sql"
 import { PublicUrl } from "../config/public-url.ts"
@@ -56,8 +56,11 @@ export class EmailImages extends Context.Service<
     ) => Effect.Effect<HostedEmailImage, ImageUrlUnreachable | ImageUnreadable | ImageTooLarge | DatabaseUnavailable>
     /** The public address of an email image from its file key. */
     readonly urlOf: (fileKey: string) => string
-    /** The image's bytes for the public route, or undefined when there's no such image. */
-    readonly read: (id: string) => Effect.Effect<StoredFile | undefined, DatabaseUnavailable>
+    /**
+     * The image's bytes for the public route, or undefined when there's no such image. With
+     * `withinTeam` (a request on a page subdomain), only that team's image.
+     */
+    readonly read: (id: string, withinTeam?: TeamId) => Effect.Effect<StoredFile | undefined, DatabaseUnavailable>
   }
 >()("@parley/core/EmailImages") {
   static readonly layer = Layer.effect(
@@ -110,7 +113,7 @@ export class EmailImages extends Context.Service<
           return yield* store(teamId, file, url)
         }).pipe(Effect.withSpan("EmailImages.fromUrl"))
 
-      const read = (id: string) =>
+      const read = (id: string, withinTeam?: TeamId) =>
         IMAGE_ID.test(id)
           ? Effect.gen(function* () {
               const [row] = yield* run(
@@ -118,7 +121,12 @@ export class EmailImages extends Context.Service<
                   d
                     .select({ fileKey: schema.emailImages.fileKey })
                     .from(schema.emailImages)
-                    .where(eq(schema.emailImages.id, id)),
+                    .where(
+                      and(
+                        eq(schema.emailImages.id, id),
+                        withinTeam ? eq(schema.emailImages.teamId, withinTeam) : undefined,
+                      ),
+                    ),
                 ),
               )
               return row ? yield* files.get(row.fileKey) : undefined

@@ -23,6 +23,7 @@ import { Mailer } from "../mail/mailer.ts"
 import type { CanManageEmail, MemberOf } from "../proofs/permissions.ts"
 import type { SenderInTeam } from "../proofs/sender-in-team.ts"
 import type { SendingDomainInTeam } from "../proofs/sending-domain-in-team.ts"
+import { PageSubdomains } from "./page-subdomains.ts"
 import { classifySqlError, isUniqueViolation } from "./sql-errors.ts"
 
 export interface SenderInput {
@@ -42,6 +43,11 @@ export interface SendAs {
   readonly replyTo: string | null
   readonly legalName: string
   readonly postalAddress: string
+  /**
+   * Where the addresses in the email go: the sending domain's page subdomain, or null for the
+   * public address. Snapshots from before page subdomains have none.
+   */
+  readonly pageOrigin?: string | null | undefined
 }
 
 /** A footer's sender details, for a preview. */
@@ -129,6 +135,7 @@ export class Sending extends Context.Service<
     Effect.gen(function* () {
       const db = yield* Database
       const mailer = yield* Mailer
+      const pages = yield* PageSubdomains
       const run = <A>(effect: Effect.Effect<A, SqlError.SqlError>) =>
         effect.pipe(Effect.catchTag("SqlError", classifySqlError))
 
@@ -136,7 +143,7 @@ export class Sending extends Context.Service<
         id: row.id as SendingDomainId,
         domain: row.domain,
         status: row.status,
-        records: row.records as Array<DnsRecord>,
+        records: pages.listed(row.domain, row.records as Array<DnsRecord>),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
       })
@@ -170,6 +177,10 @@ export class Sending extends Context.Service<
           domainsOf(teamId),
           (domains) => new Set(domains.filter((entry) => entry.status === "verified").map((entry) => entry.domain)),
         )
+
+      /** A domain's DNS records as the provider gave them, with its page subdomain's, checked now. */
+      const withPageRecord = (domain: string, records: ReadonlyArray<DnsRecord>) =>
+        Effect.map(pages.record(domain), (page) => (page ? [...records, page] : [...records]))
 
       /**
        * How many forms and draft broadcasts send from each sender. Those naming none, or a sender
@@ -251,12 +262,19 @@ export class Sending extends Context.Service<
             (senderId ? rows.find((row) => row.id === senderId) : undefined) ?? rows.find((row) => row.isDefault),
         )
 
-      const sendAsOf = (row: SenderRow): SendAs => ({
-        from: fromHeader(row.name, row.address),
-        replyTo: row.replyTo,
-        legalName: row.legalName,
-        postalAddress: row.postalAddress,
-      })
+      /** Who the email goes out as, for a sender on a verified domain; undefined when its domain isn't. */
+      const sendAsOf = (row: SenderRow, domains: ReadonlyArray<SendingDomain>) =>
+        Effect.gen(function* () {
+          const domain = domains.find((entry) => entry.status === "verified" && entry.domain === domainOf(row.address))
+          if (!domain) return undefined
+          return {
+            from: fromHeader(row.name, row.address),
+            replyTo: row.replyTo,
+            legalName: row.legalName,
+            postalAddress: row.postalAddress,
+            pageOrigin: yield* pages.origin(domain.domain, domain.records),
+          } satisfies SendAs
+        })
 
       /** A sender's address must be on one of the team's sending domains, verified or not yet. */
       const checkAddress = (teamId: TeamId, address: string) =>
@@ -376,18 +394,17 @@ export class Sending extends Context.Service<
       const sendAs = <P, T>(member: MemberOf<P, T>, senderId: SenderId | null) =>
         Effect.gen(function* () {
           const teamId = member.team.value
-          const [row, verified] = yield* Effect.all([chosenRow(teamId, senderId), verifiedOf(teamId)])
+          const [row, domains] = yield* Effect.all([chosenRow(teamId, senderId), domainsOf(teamId)])
           if (!row) return yield* new SenderNotReady({ team: member.teamName, missing: "sender" })
-          if (!verified.has(domainOf(row.address))) {
-            return yield* new SenderNotReady({ team: member.teamName, missing: "verified-domain" })
-          }
-          return sendAsOf(row)
+          const ready = yield* sendAsOf(row, domains)
+          if (!ready) return yield* new SenderNotReady({ team: member.teamName, missing: "verified-domain" })
+          return ready
         })
 
       const sendAsForTeam = (teamId: TeamId, senderId: SenderId | null) =>
         Effect.gen(function* () {
-          const [row, verified] = yield* Effect.all([chosenRow(teamId, senderId), verifiedOf(teamId)])
-          return row && verified.has(domainOf(row.address)) ? sendAsOf(row) : undefined
+          const [row, domains] = yield* Effect.all([chosenRow(teamId, senderId), domainsOf(teamId)])
+          return row ? yield* sendAsOf(row, domains) : undefined
         })
 
       const footerSender = (teamId: TeamId, senderId: SenderId | null) =>
@@ -430,11 +447,16 @@ export class Sending extends Context.Service<
               const current = yield* mailer.domains.verify(existing.providerId)
               if (current.status === "verified") {
                 // It was proven after all: the claim stands, and now says so.
+                const records = yield* withPageRecord(domain, current.records)
                 yield* run(
                   db.query((d) =>
                     d
                       .update(schema.sendingDomains)
-                      .set({ status: "verified", records: [...current.records], updatedAt: sql`now()` })
+                      .set({
+                        status: "verified",
+                        records,
+                        updatedAt: sql`now()`,
+                      })
                       .where(eq(schema.sendingDomains.id, existing.id)),
                   ),
                 )
@@ -471,6 +493,7 @@ export class Sending extends Context.Service<
             // A fresh record, with its own DKIM key for the new team to publish. If this fails, Check
             // makes one (verifyDomain registers a domain that has no record).
             const registered = yield* mailer.domains.create(domain)
+            const records = yield* withPageRecord(domain, registered.records)
             const [fresh] = yield* run(
               db.query((d) =>
                 d
@@ -478,7 +501,7 @@ export class Sending extends Context.Service<
                   .set({
                     providerId: registered.providerId,
                     status: registered.status,
-                    records: [...registered.records],
+                    records,
                     updatedAt: sql`now()`,
                   })
                   .where(and(eq(schema.sendingDomains.id, existing.id), eq(schema.sendingDomains.teamId, teamId)))
@@ -488,6 +511,7 @@ export class Sending extends Context.Service<
             return toDomain(fresh ?? moved)
           }
           const registered = yield* mailer.domains.create(domain)
+          const records = yield* withPageRecord(domain, registered.records)
           const id = crypto.randomUUID()
           // Two teams adding the same domain at once: the unique index decides.
           yield* db
@@ -498,7 +522,7 @@ export class Sending extends Context.Service<
                 domain,
                 providerId: registered.providerId,
                 status: registered.status,
-                records: [...registered.records],
+                records,
               }),
             )
             .pipe(
@@ -532,6 +556,7 @@ export class Sending extends Context.Service<
           const checked = providerId
             ? yield* mailer.domains.verify(providerId)
             : yield* mailer.domains.create(target.found.domain)
+          const records = yield* withPageRecord(target.found.domain, checked.records)
           const [row] = yield* run(
             db.query((d) =>
               d
@@ -539,7 +564,7 @@ export class Sending extends Context.Service<
                 .set({
                   providerId: checked.providerId,
                   status: checked.status,
-                  records: [...checked.records],
+                  records,
                   updatedAt: sql`now()`,
                 })
                 .where(

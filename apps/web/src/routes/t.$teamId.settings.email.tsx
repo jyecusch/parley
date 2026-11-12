@@ -1,4 +1,11 @@
-import { ROLE_PERMISSIONS, type Sender, type SendingDomain, type TeamId, type Topic } from "@parley/domain"
+import {
+  pageSubdomainOf,
+  ROLE_PERMISSIONS,
+  type Sender,
+  type SendingDomain,
+  type TeamId,
+  type Topic,
+} from "@parley/domain"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, getRouteApi } from "@tanstack/react-router"
 import { type ReactNode, useState } from "react"
@@ -276,7 +283,8 @@ function Domains(props: {
 const needsCheck = (domain: SendingDomain) =>
   domain.status !== "verified" ||
   domain.records.some((record) => record.status !== "verified") ||
-  (domain.records.length > 0 && !domain.records.some((record) => record.name.startsWith("_dmarc")))
+  (domain.records.some((record) => record.name !== pageSubdomainOf(domain.domain)) &&
+    !domain.records.some((record) => record.name.startsWith("_dmarc")))
 
 function DomainRow(props: {
   readonly domain: SendingDomain
@@ -343,7 +351,9 @@ function DomainRow(props: {
             <Hint>
               Add these at your DNS host, then verify. It can take a while for DNS to update. The links DNS record makes
               the links in your emails use your own domain. The DMARC DNS record tells inboxes what to do with email
-              that fails these checks.
+              that fails these checks. A go DNS record, if listed, serves your unsubscribe page, confirmation links and
+              images from your own domain; it's verified once whoever hosts Parley has added the name, which can take
+              longer than the others.
             </Hint>
             <table className="mt-2 w-full table-fixed border-collapse">
               <thead>
