@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Database, schema } from "@parley/db"
 import { Domain, EmailAddress, type Filter, parseCsv, type TeamId } from "@parley/domain"
-import { Effect, Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
 
@@ -186,7 +186,7 @@ describe("team isolation with a principal who belongs to both teams", () => {
           })
           expect(contacts.count).toBe(2)
           expect(
-            parseCsv(contacts.csv)
+            Result.getOrThrow(parseCsv(contacts.csv))
               .slice(1)
               .map((row) => [row[1], row[5]]),
           ).toEqual([
@@ -197,14 +197,14 @@ describe("team isolation with a principal who belongs to both teams", () => {
         const picked = yield* run["contacts.export"](f.jane, { teamId, ids: [records.ana.id, other.ana.id] })
         expect(picked.count).toBe(1)
         expect(
-          parseCsv(picked.csv)
+          Result.getOrThrow(parseCsv(picked.csv))
             .slice(1)
             .map((row) => row[1]),
         ).toEqual([records.label])
         const companies = yield* run["companies.export"](f.jane, { teamId })
         expect(companies.count).toBe(2)
         expect(
-          parseCsv(companies.csv)
+          Result.getOrThrow(parseCsv(companies.csv))
             .slice(1)
             .map((row) => row[0])
             .sort(),
@@ -216,7 +216,7 @@ describe("team isolation with a principal who belongs to both teams", () => {
         })
         expect(pickedCompanies.count).toBe(1)
         expect(
-          parseCsv(pickedCompanies.csv)
+          Result.getOrThrow(parseCsv(pickedCompanies.csv))
             .slice(1)
             .map((row) => row[0]),
         ).toEqual([records.company.name])
@@ -241,7 +241,7 @@ describe("team isolation with a principal who belongs to both teams", () => {
       const exported = yield* run["contacts.export"](f.jane, { teamId: f.acme, segmentId: segment.id })
       expect(exported.count).toBe(2)
       expect(
-        parseCsv(exported.csv)
+        Result.getOrThrow(parseCsv(exported.csv))
           .slice(1)
           .map((row) => row[1]),
       ).toEqual(["Acme", "Acme"])

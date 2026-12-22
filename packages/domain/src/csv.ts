@@ -1,40 +1,39 @@
+import { userText } from "@parley/errors"
+import { CsvError, parse } from "csv-parse/browser/esm/sync"
+import { Result } from "effect"
+import { InputRejected } from "./errors/input.ts"
+
 /** CSV (RFC 4180) for import and export (D62). Browser-safe, so the web app can preview a file. */
 
-/** Parses CSV text into rows of cells. Handles quotes, escaped quotes, CRLF and a byte-order mark. */
-export const parseCsv = (text: string): Array<Array<string>> => {
-  const rows: Array<Array<string>> = []
-  let row: Array<string> = []
-  let cell = ""
-  let quoted = false
-  const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i]
-    if (quoted) {
-      if (c === '"') {
-        if (input[i + 1] === '"') {
-          cell += '"'
-          i++
-        } else quoted = false
-      } else cell += c
-      continue
-    }
-    if (c === '"') quoted = true
-    else if (c === ",") {
-      row.push(cell)
-      cell = ""
-    } else if (c === "\n" || c === "\r") {
-      if (c === "\r" && input[i + 1] === "\n") i++
-      row.push(cell)
-      rows.push(row)
-      row = []
-      cell = ""
-    } else cell += c
+/**
+ * Parses CSV text into rows of cells, leaving out blank rows. A quote mark inside an unquoted cell,
+ * such as `5" pipe`, is part of its text. Refuses a file with a quoted cell that never ends: every
+ * row after it would be read as part of that cell.
+ */
+export const parseCsv = (text: string): Result.Result<Array<Array<string>>, InputRejected> => {
+  try {
+    const rows = parse(text, {
+      bom: true,
+      ltrim: true,
+      record_delimiter: ["\r\n", "\n", "\r"],
+      relax_column_count: true,
+      relax_quotes: true,
+    })
+    return Result.succeed(rows.filter((cells) => cells.some((value) => value.trim() !== "")))
+  } catch (error) {
+    if (!(error instanceof CsvError) || error.code !== "CSV_QUOTE_NOT_CLOSED") throw error
+    return Result.fail(
+      new InputRejected({
+        problems: [
+          {
+            field: "csv",
+            problem: "invalid-format",
+            userMessage: userText`A cell in this file starts with a quote mark (") that's never closed. Fix that cell and try again.`,
+          },
+        ],
+      }),
+    )
   }
-  if (cell !== "" || row.length > 0) {
-    row.push(cell)
-    rows.push(row)
-  }
-  return rows.filter((cells) => cells.some((value) => value.trim() !== ""))
 }
 
 const cellOf = (value: string) => {

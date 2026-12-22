@@ -14,7 +14,8 @@ import {
 } from "@parley/domain"
 import { type UserText, userText } from "@parley/errors"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { Result } from "effect"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { call, messageOf } from "../lib/client.ts"
 import { type Person, personLabel, usePeople } from "../lib/people.ts"
 import { CustomFieldsSection } from "./custom-fields.tsx"
@@ -446,7 +447,8 @@ export function ImportDialog(props: {
   readonly onShowPast: () => void
   readonly onClose: () => void
 }) {
-  const [csv, setCsv] = useState<string>()
+  /** The file's rows, its header first. Empty until a file is read. */
+  const [table, setTable] = useState<ReadonlyArray<ReadonlyArray<string>>>([])
   const [fileName, setFileName] = useState<string>()
   const [mapping, setMapping] = useState<Record<string, string>>({})
   /** Values for every row, by custom field: what a cell would say (option labels, joined by "; "). */
@@ -476,7 +478,6 @@ export function ImportDialog(props: {
     enabled: props.recordType === "contact",
     queryFn: () => call("topics.list", { teamId: props.teamId }),
   })
-  const table = useMemo(() => (csv ? parseCsv(csv) : []), [csv])
   const headers = table[0] ?? []
   const body = table.slice(1)
   const rows = body.length
@@ -495,7 +496,9 @@ export function ImportDialog(props: {
 
   /** Takes a file's text: guesses its columns, and finds opt-out columns for existing or new topics. */
   const load = (text: string) => {
-    const [fileHeaders = []] = parseCsv(text)
+    const parsed = parseCsv(text)
+    const rows = Result.isSuccess(parsed) ? parsed.success : []
+    const [fileHeaders = []] = rows
     const guessed = guessMapping(fileHeaders, props.recordType, props.customFields)
     const pending: Record<string, { name: string; guessed: boolean }> = {}
     const found: Array<readonly [string, string]> = []
@@ -509,8 +512,8 @@ export function ImportDialog(props: {
         else if (props.canCreateTopics) pending[header] = { name: name.slice(0, 60), guessed: true }
       }
     }
-    setCsv(text)
-    setError(undefined)
+    setTable(rows)
+    setError(Result.isFailure(parsed) ? parsed.failure.userMessage : undefined)
     setOwners({})
     setOptOuts(found)
     setNewTopics(pending)
@@ -541,7 +544,7 @@ export function ImportDialog(props: {
   const consent = props.recordType === "contact" ? consentIn(table, mapping) : undefined
 
   const run = async () => {
-    if (!csv) return
+    if (table.length === 0) return
     setBusy(true)
     setError(undefined)
     // Topics for opt-out columns are made first, so the columns can name them (D127).
@@ -660,7 +663,7 @@ export function ImportDialog(props: {
           </Button>
           <Button
             variant="primary"
-            disabled={busy || !csv || Object.keys(mapping).length === 0 || tooMany || topicNameProblem}
+            disabled={busy || table.length === 0 || Object.keys(mapping).length === 0 || tooMany || topicNameProblem}
             onClick={() => void run()}
           >
             {busy ? "Starting…" : `Import ${rows.toLocaleString()} ${rows === 1 ? "row" : "rows"}`}

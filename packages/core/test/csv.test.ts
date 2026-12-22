@@ -1,17 +1,43 @@
 import { describe, expect, it } from "@effect/vitest"
 import { parseCsv, toCsv } from "@parley/domain"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
 
 describe("CSV", () => {
   it("parses quotes, commas and line breaks, and escapes formulas on the way out", () => {
-    expect(parseCsv('﻿name,note\r\n"Lopez, Ana","said ""hi""\nthen left"\r\n\r\n')).toEqual([
+    expect(Result.getOrThrow(parseCsv('﻿name,note\r\n"Lopez, Ana","said ""hi""\nthen left"\r\n\r\n'))).toEqual([
       ["name", "note"],
       ["Lopez, Ana", 'said "hi"\nthen left'],
     ])
     expect(toCsv([["=SUM(A1)", "plain", "a,b"]])).toBe(`'=SUM(A1),plain,"a,b"\r\n`)
   })
+
+  it("keeps a quote mark inside a cell as text, without losing the rows after it", () => {
+    expect(
+      Result.getOrThrow(parseCsv('name,city\r\nAcme 5" Pipes,Perth\n"Big" Bob,Hobart\rBeta, "Sydney, NSW"\n')),
+    ).toEqual([
+      ["name", "city"],
+      ['Acme 5" Pipes', "Perth"],
+      ['"Big" Bob', "Hobart"],
+      ["Beta", "Sydney, NSW"],
+    ])
+  })
+
+  it.effect("refuses a file with a quoted cell that never ends, and imports nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const csv = 'First name,Email\n"Ana,ana@helio.co\nBen,ben@kumo.jp\n'
+      const mapping = { "First name": "firstName", Email: "email" }
+      const rejection = { _tag: "InputRejected", problems: [{ field: "csv", problem: "invalid-format" }] }
+      expect(yield* Effect.flip(run["contacts.import"](f.jane, { teamId: f.acme, csv }))).toMatchObject(rejection)
+      expect(
+        yield* Effect.flip(run["imports.start"](f.jane, { teamId: f.acme, recordType: "contact", csv, mapping })),
+      ).toMatchObject(rejection)
+      const contacts = yield* run["contacts.export"](f.jane, { teamId: f.acme })
+      expect(contacts.count).toBe(0)
+    }).pipe(Effect.provide(CoreLive)),
+  )
 
   it.effect("imports contacts: creates, updates by email, affiliates by company, reports bad rows and values", () =>
     Effect.gen(function* () {
@@ -56,7 +82,7 @@ describe("CSV", () => {
         filter: { match: "all", conditions: [{ field: `custom:${plan.id}`, operator: "is-any-of", value: ["pro"] }] },
       })
       expect(exported.count).toBe(1)
-      const [header, row] = parseCsv(exported.csv)
+      const [header, row] = Result.getOrThrow(parseCsv(exported.csv))
       expect(header).toContain("Plan")
       expect(row).toEqual(expect.arrayContaining(["Ana", "Lopez", "ana@helio.co", "Helio (CTO)", "Pro"]))
     }).pipe(Effect.provide(CoreLive)),
@@ -86,7 +112,7 @@ describe("CSV", () => {
         [6, "address.country"],
       ])
       const exported = yield* run["companies.export"](f.jane, { teamId: f.acme })
-      const rows = parseCsv(exported.csv).slice(1)
+      const rows = Result.getOrThrow(parseCsv(exported.csv)).slice(1)
       expect(rows.map((row) => [row[0], row[1], row[6], row[9]]).sort()).toEqual([
         ["Elsewhere", "", "", ""],
         ["Helio", "helio.co", "Sydney", "AU"],
@@ -106,7 +132,7 @@ describe("CSV", () => {
 
       const exported = yield* run["contacts.export"](f.jane, { teamId: f.acme, segmentId: segment.id })
       expect(exported.count).toBe(1)
-      expect(parseCsv(exported.csv)[1]).toEqual(expect.arrayContaining(["Ada"]))
+      expect(Result.getOrThrow(parseCsv(exported.csv))[1]).toEqual(expect.arrayContaining(["Ada"]))
 
       const theirs = yield* run["segments.create"](f.bob, { teamId: f.globex, name: "Theirs", kind: "fixed" })
       const refused = yield* run["contacts.export"](f.jane, { teamId: f.acme, segmentId: theirs.id }).pipe(Effect.flip)

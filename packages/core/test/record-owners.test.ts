@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { companyFieldReader, contactFieldReader, type Filter, matchesFilter, parseCsv } from "@parley/domain"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
 
@@ -105,7 +105,7 @@ describe("record owners (D123)", () => {
       expect(sorted.items.map((contact) => contact.displayName)).toEqual(["Ben", "Ana", "Cy"])
 
       const exported = yield* run["contacts.export"](f.jane, { teamId: f.acme })
-      const [header, ...rows] = parseCsv(exported.csv)
+      const [header, ...rows] = Result.getOrThrow(parseCsv(exported.csv))
       const column = header?.indexOf("Contact owner") ?? -1
       expect(column).toBeGreaterThan(-1)
       expect(rows.map((row) => row[column]).sort()).toEqual(["", "Jane", "Sam"])

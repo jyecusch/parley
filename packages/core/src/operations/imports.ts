@@ -34,7 +34,7 @@ export const start = (principal: Principal, input: OperationInput<typeof startIm
       const imports = yield* Imports
       const member = yield* proveMemberOf(named, team)
       const canWrite = yield* proveCanWriteRecords(member)
-      const [headers = [], ...rows] = parseCsv(input.csv)
+      const [headers = [], ...rows] = yield* Effect.fromResult(parseCsv(input.csv))
       if (headers.length === 0 || rows.length === 0) {
         return yield* rejected("missing", userText`This file has no rows to import. Add a header row and some rows.`)
       }

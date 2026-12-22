@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { guessMapping, parseCsv, toCsv } from "@parley/domain"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
 
@@ -114,7 +114,7 @@ describe("importing a HubSpot export", () => {
           "",
         ],
       ]).replaceAll("'+", "+")
-      const [headers = []] = parseCsv(csv)
+      const [headers = []] = Result.getOrThrow(parseCsv(csv))
       const mapping = {
         ...guessMapping(headers, "contact", []),
         "Opted out of email: Suga Early Access Notices": `topic:${topic.id}`,
@@ -310,7 +310,7 @@ describe("importing a HubSpot export", () => {
           "https://127.0.0.1/logo.png",
         ],
       ]).replaceAll("'@", "@")
-      const [headers = []] = parseCsv(csv)
+      const [headers = []] = Result.getOrThrow(parseCsv(csv))
       const mapping = guessMapping(headers, "company", [])
       expect(mapping).toMatchObject({
         Description: "description",
@@ -362,7 +362,7 @@ describe("importing a HubSpot export", () => {
     Effect.gen(function* () {
       const f = yield* Fixture
       const csv = "Email,Twitter Username,LinkedIn URL\nana@acme.io,@ana_codes,linkedin.com/in/ana\n"
-      const [headers = []] = parseCsv(csv)
+      const [headers = []] = Result.getOrThrow(parseCsv(csv))
       const mapping = guessMapping(headers, "contact", [])
       expect(mapping).toMatchObject({ "Twitter Username": "social:x", "LinkedIn URL": "social:linkedin" })
       const result = yield* run["contacts.import"](f.jane, { teamId: f.acme, csv, mapping })

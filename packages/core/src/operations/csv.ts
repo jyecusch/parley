@@ -317,7 +317,7 @@ const parse = (
   maxRows: number,
 ) =>
   Effect.gen(function* () {
-    const [headers = [], ...rows] = parseCsv(csv)
+    const [headers = [], ...rows] = yield* Effect.fromResult(parseCsv(csv))
     if (headers.length === 0) {
       return yield* new InputRejected({
         problems: [
