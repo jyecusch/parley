@@ -228,6 +228,170 @@ describe("CSV", () => {
     }).pipe(Effect.provide(CoreLive)),
   )
 
+  it("reads spaces exactly in a well-formed file, and drops them around quoted cells otherwise", () => {
+    const read = (text: string) => Result.getOrThrow(parseCsv(text))
+    expect(read('" Name",Email , Note\nAda, a@b.co,"x "\n')).toEqual([
+      [" Name", "Email ", " Note"],
+      ["Ada", " a@b.co", "x "],
+    ])
+    expect(read('Name,Email\n"Acme ""A"", Inc" , "ada@example.org" \n')).toEqual([
+      ["Name", "Email"],
+      ['Acme "A", Inc', "ada@example.org"],
+    ])
+    // One malformed row changes neither the headers nor quoted cells in other rows.
+    expect(read('Topic,Topic ,Email\n"""x"" ",yes, "a@b.co"\n"Big" Bob,5" pipe,b@b.co\n')).toEqual([
+      ["Topic", "Topic ", "Email"],
+      ['"x" ', "yes", "a@b.co"],
+      ['"Big" Bob', '5" pipe', "b@b.co"],
+    ])
+    // Only the byte order mark that starts the file isn't part of a header.
+    expect(read('\uFEFFEmail,\uFEFFLeave,Leave\na@b.co,yes,5" pipe\n')[0]).toEqual(["Email", "\uFEFFLeave", "Leave"])
+  })
+
+  it.effect("finds each column by its header, whatever the spaces around it, directly and in the background", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const padded = { " Name": "firstName", "Email ": "email" }
+      const plain = { Name: "firstName", Email: "email" }
+      const files = [
+        { name: "Ada", csv: '" Name",Email \nAda,ada@example.org\n', mapping: padded },
+        { name: "Grace", csv: ' Name,Email \nGrace, "grace@example.org"\n', mapping: padded },
+        { name: "Hedy", csv: " Name, Email\nHedy,hedy@example.org\n", mapping: plain },
+        // A header that every object has as a property isn't a mapped one.
+        { name: "Mary", csv: "constructor,Name,Email\nx,Mary,mary@example.org\n", mapping: plain },
+      ]
+      for (const { name, csv, mapping } of files) {
+        const direct = yield* run["contacts.import"](f.jane, { teamId: f.acme, csv, mapping })
+        expect(direct).toMatchObject({ created: 1, warnings: [] })
+        const started = yield* run["imports.start"](f.bob, { teamId: f.globex, recordType: "contact", csv, mapping })
+        yield* (yield* ImportRunner).drain
+        const finished = yield* run["imports.get"](f.bob, { teamId: f.globex, importId: started.id })
+        expect(finished).toMatchObject({ status: "finished", created: 1, failed: [], warnings: [] })
+        for (const [who, teamId] of [[f.jane, f.acme] as const, [f.bob, f.globex] as const]) {
+          const { items } = yield* run["contacts.list"](who, { teamId, search: name })
+          expect(items).toMatchObject([{ firstName: name, emails: [{ address: `${name.toLowerCase()}@example.org` }] }])
+        }
+      }
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("records an opt-out from columns whose headers are the same or differ only by a space", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const files = [
+        { key: "Leave ", csv: '"Leave " ,Leave ,Email\nno,yes,ada@example.org\n' },
+        { key: "Leave ", csv: "Leave ,Leave ,Email\nno,yes,ada@example.org\n" },
+        { key: "Leave ", csv: 'Leave,Leave ,Email\nno,yes, "ada@example.org" \n' },
+        { key: "Leave ", csv: '\n , \nLeave,Leave ,Email,Note\nno,yes,ada@example.org,5" pipe\n' },
+        { key: "Leave ", csv: 'Leave,Leave ,Email,"Note" \nno,yes,ada@example.org,x\n' },
+        { key: "Leave ", csv: 'Leave,Leave , "Note, long" ,Email\nno,yes,x,ada@example.org\n' },
+        // The key needn't have the spaces or quote marks the file has, or can have ones it lost.
+        { key: "Leave", csv: " Leave, Leave,Email\nyes,no,ada@example.org\n" },
+        { key: "Leave", csv: " Leave,Leave ,Email\nyes,no,ada@example.org\n" },
+        { key: "Leave", csv: " Leave,Leave,Email\nyes,no,ada@example.org\n" },
+        { key: '"Leave" ', csv: '"Leave" ,Email\nyes,ada@example.org\n' },
+        // Blank rows before the header are skipped, quoted or not, even if a later row is malformed.
+        { key: "Leave", csv: '"" ,\n Leave,Email\nyes,ada@example.org\n' },
+        { key: "Leave", csv: '"" ,\n\n Leave,Email,Note\nyes,ada@example.org,"Big" Bob\n' },
+      ]
+      for (const [index, { key, csv }] of files.entries()) {
+        const topicOf = (principal: typeof f.jane, teamId: typeof f.acme) =>
+          run["topics.create"](principal, { teamId, name: `News ${index}` })
+        const direct = yield* topicOf(f.jane, f.acme)
+        const queued = yield* topicOf(f.bob, f.globex)
+        const mappingTo = (topicId: string) => ({ [key]: `topic:${topicId}`, Email: "email" })
+        yield* run["contacts.import"](f.jane, { teamId: f.acme, csv, mapping: mappingTo(direct.id) })
+        yield* run["imports.start"](f.bob, {
+          teamId: f.globex,
+          recordType: "contact",
+          csv,
+          mapping: mappingTo(queued.id),
+        })
+        yield* (yield* ImportRunner).drain
+        for (const [who, teamId, topic] of [[f.jane, f.acme, direct] as const, [f.bob, f.globex, queued] as const]) {
+          const { items } = yield* run["contacts.list"](who, { teamId })
+          const contactId = items[0]?.id as never
+          const { topics } = yield* run["contacts.subscriptions"](who, { teamId, contactId })
+          expect(topics.find((entry) => entry.topicId === topic.id)).toMatchObject({ subscribed: false })
+        }
+      }
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("keeps columns apart that differ only by spaces or quote marks, directly and in the background", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const [a, b] = yield* Effect.all([
+        run["topics.create"](f.jane, { teamId: f.acme, name: "A" }),
+        run["topics.create"](f.jane, { teamId: f.acme, name: "B" }),
+      ])
+      const files = [
+        // Two topics whose headers are the same once read, told apart as the file writes them.
+        {
+          csv: '"Leave" ,Leave,Email\nyes,no,ada@example.org\n',
+          mapping: { '"Leave" ': `topic:${a.id}`, Leave: `topic:${b.id}`, Email: "email" },
+        },
+        // Headers without the spaces before them, as in the mapping, though one has them in quotes.
+        {
+          csv: '" Leave", Leave,Email\nno,yes,hedy@example.org\n',
+          mapping: { " Leave": `topic:${b.id}`, Leave: `topic:${a.id}`, Email: "email" },
+        },
+        // A quoted header with a space and a comma elsewhere in the row.
+        {
+          csv: ' Leave,Leave, "Other, X",Email\nyes,no,x,joan@example.org\n',
+          mapping: { " Leave": `topic:${a.id}`, Leave: `topic:${b.id}`, Email: "email" },
+        },
+        // A column that isn't mapped stays out.
+        {
+          csv: 'Email," Email"," Leave",Leave\ngrace@example.org,other@example.org,no,yes\n',
+          mapping: { Email: "email", " Leave": `topic:${b.id}`, Leave: `topic:${a.id}` },
+        },
+      ]
+      const starts = [
+        (file: (typeof files)[number]) => run["contacts.import"](f.jane, { teamId: f.acme, ...file }),
+        (file: (typeof files)[number]) =>
+          Effect.gen(function* () {
+            yield* run["imports.start"](f.jane, { teamId: f.acme, recordType: "contact", ...file })
+            yield* (yield* ImportRunner).drain
+          }),
+      ]
+      for (const start of starts) {
+        for (const file of files) yield* start(file)
+        const { items } = yield* run["contacts.list"](f.jane, { teamId: f.acme })
+        expect(items.map((contact) => contact.emails.map((email) => email.address)).sort()).toEqual([
+          ["ada@example.org"],
+          ["grace@example.org"],
+          ["hedy@example.org"],
+          ["joan@example.org"],
+        ])
+        for (const { id } of items) {
+          const { topics } = yield* run["contacts.subscriptions"](f.jane, { teamId: f.acme, contactId: id })
+          expect(topics.map((topic) => [topic.name, topic.subscribed]).sort()).toEqual([
+            ["A", false],
+            ["B", true],
+          ])
+        }
+        for (const { id } of items) yield* run["contacts.delete"](f.jane, { teamId: f.acme, contactId: id })
+      }
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("refuses a topic that doesn't exist, even for a column the file doesn't have", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const file = {
+        teamId: f.acme,
+        csv: "Email\nada@example.org\n",
+        mapping: { Email: "email", Absent: `topic:${crypto.randomUUID()}` },
+      }
+      const rejection = { _tag: "InputRejected", problems: [{ field: "mapping" }] }
+      expect(yield* Effect.flip(run["contacts.import"](f.jane, file))).toMatchObject(rejection)
+      expect(yield* Effect.flip(run["imports.start"](f.jane, { ...file, recordType: "contact" }))).toMatchObject(
+        rejection,
+      )
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
   it.effect("refuses a file with a quoted cell that never ends, and imports nothing", () =>
     Effect.gen(function* () {
       const f = yield* Fixture

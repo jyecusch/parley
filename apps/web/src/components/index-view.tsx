@@ -7,6 +7,7 @@ import {
   IMPORT_MAX_ROWS,
   type Import,
   parseCsv,
+  plainCsv,
   type RecordType,
   type Sort,
   type TeamId,
@@ -352,15 +353,6 @@ export function SaveViewDialog(props: {
 
 /** The most imported text imports.start takes, in characters (D135). */
 const IMPORT_MAX_CHARACTERS = 30_000_000
-
-/**
- * Rows as CSV text, quoting only where needed. Unlike export's toCsv it doesn't guard cells that
- * look like formulas, which would change values such as "+61 400 812 337" on their way back in.
- */
-const plainCsv = (rows: ReadonlyArray<ReadonlyArray<string>>) =>
-  rows
-    .map((row) => row.map((cell) => (/[",\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell)).join(","))
-    .join("\r\n")
 
 /** HubSpot's per-type opt-out columns, "Opted out of email: Product updates" (D127). */
 const OPT_OUT = /^opted out of email:\s*(.+)$/i

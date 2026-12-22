@@ -6,6 +6,7 @@ import {
   type listImports,
   type OperationInput,
   parseCsv,
+  plainCsv,
   type startImport,
 } from "@parley/domain"
 import { userText } from "@parley/errors"
@@ -16,14 +17,10 @@ import { proveMemberOf } from "../proofs/member-of.ts"
 import { proveCanReadRecords, proveCanWriteRecords } from "../proofs/permissions.ts"
 import { named } from "../proofs/proof.ts"
 import { Imports } from "../services/imports.ts"
-import { checkImportSettings } from "./csv.ts"
+import { checkImportSettings, columnKeys } from "./csv.ts"
 
 /** Rows in each part of an import's file: imported together, so a restart repeats at most one part. */
 export const PART_ROWS = 250
-
-/** A row as CSV, quoted only where it must be. Unlike export, cells are kept exactly as they were. */
-const csvLine = (cells: ReadonlyArray<string>) =>
-  cells.map((cell) => (/[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell)).join(",")
 
 const rejected = (problem: "missing" | "too-long", message: ReturnType<typeof userText>) =>
   new InputRejected({ problems: [{ field: "csv", problem, userMessage: message }] })
@@ -51,11 +48,13 @@ export const start = (principal: Principal, input: OperationInput<typeof startIm
         multiSelect: input.multiSelect,
       }
       const mapping = yield* checkImportSettings(principal, input.teamId, input.recordType, headers, settings)
-      const header = csvLine(headers)
+      // Each mapped column is named by its key, so a part's columns can't be told apart differently.
+      const keys = columnKeys(headers, input.csv, mapping)
+      const header = headers.map((name, column) => keys[column] ?? name)
       const parts: Array<{ csv: string; firstLine: number }> = []
       for (let from = 0; from < rows.length; from += PART_ROWS) {
         const slice = rows.slice(from, from + PART_ROWS)
-        parts.push({ csv: [header, ...slice.map(csvLine)].join("\r\n"), firstLine: from + 2 })
+        parts.push({ csv: plainCsv([header, ...slice]), firstLine: from + 2 })
       }
       return yield* imports.start(canWrite, {
         recordType: input.recordType,

@@ -20,6 +20,7 @@ import {
   InputRejected,
   type importCompanies,
   type importContacts,
+  looseHeaders,
   normalizeDomain,
   type OperationInput,
   PhoneNumber,
@@ -314,6 +315,30 @@ interface Parsed {
   readonly headers: ReadonlyArray<string>
   readonly rows: ReadonlyArray<ReadonlyArray<string>>
   readonly mapping: Readonly<Record<string, string>>
+  /** The field each column is mapped to, by position: columns can share a header. */
+  readonly fields: ReadonlyArray<string | undefined>
+}
+
+/**
+ * The mapping's key for each column of a file: its header, or its header as looseHeaders reads it.
+ * When the mapping has both, they come from the reading that has all its keys. If neither does, the
+ * mapping follows the file's own text, which the longer name is closer to.
+ */
+export const columnKeys = (
+  headers: ReadonlyArray<string>,
+  csv: string,
+  mapping: Readonly<Record<string, string>>,
+): ReadonlyArray<string | undefined> => {
+  const loose = looseHeaders(csv)
+  const isKey = (name: string) => Object.hasOwn(mapping, name)
+  const [exactNames, looseNames] = [new Set(headers), new Set(loose)]
+  const fromExact = loose.every((name) => !isKey(name) || exactNames.has(name))
+  const fromLoose = !fromExact && headers.every((name) => !isKey(name) || looseNames.has(name))
+  return headers.map((header, column) => {
+    const other = loose[column] ?? header
+    const looseFirst = fromLoose || (!fromExact && other.length > header.length)
+    return (looseFirst ? [other, header] : [header, other]).find(isKey)
+  })
 }
 
 const parse = (
@@ -347,7 +372,13 @@ const parse = (
         ],
       })
     }
-    return { headers, rows, mapping: mapping ?? guessMapping(headers, recordType, fields) } satisfies Parsed
+    const resolved = mapping ?? guessMapping(headers, recordType, fields)
+    return {
+      headers,
+      rows,
+      mapping: resolved,
+      fields: columnKeys(headers, csv, resolved).map((key) => (key === undefined ? undefined : resolved[key])),
+    } satisfies Parsed
   })
 
 /**
@@ -376,8 +407,7 @@ const cellsOf = (
   }
   // An option may itself start with a quote mark, so a label that names one as written stays.
   const namesOption = (custom: CustomField, label = "") => optionFor(custom, label) !== undefined
-  parsed.headers.forEach((header, index) => {
-    const field = parsed.mapping[header]
+  parsed.fields.forEach((field, index) => {
     const cell = row[index]?.trim() ?? ""
     if (!field || cell === "") return
     const custom = fields.find((entry) => `custom:${entry.id}` === field)
@@ -925,10 +955,9 @@ export const importContactRows = (principal: Principal, teamId: TeamId, slice: F
           ...(subscription && subscription !== "invalid" ? { subscriptionStatus: subscription } : {}),
         }
         const leftTopics = new Map<TopicId, boolean>()
-        for (const [header, target] of Object.entries(parsed.mapping)) {
-          if (!target.startsWith("topic:")) continue
-          const cell = row[parsed.headers.indexOf(header)]
-          if (leftTopic(cell)) leftTopics.set(target.slice(6) as TopicId, false)
+        for (const [column, target] of parsed.fields.entries()) {
+          if (!target?.startsWith("topic:")) continue
+          if (leftTopic(row[column])) leftTopics.set(target.slice(6) as TopicId, false)
         }
         const existing = emails.map((email) => byEmail.get(email)).find(Boolean)
         yield* Effect.matchEffect(
