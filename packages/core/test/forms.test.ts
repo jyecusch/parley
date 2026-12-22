@@ -807,6 +807,33 @@ describe("forms (D144–D150)", () => {
     }).pipe(Effect.provide(TestLive)),
   )
 
+  it.effect("pages through every submission, even ones made at the same moment", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const { form } = yield* publishedForm(f.jane, f.acme, (draft) => ({ ...draft, doubleOptIn: false }))
+      for (let index = 0; index < 5; index++) yield* submit(form.id, { email: `same-${unique()}@example.com` })
+      const db = yield* Database
+      yield* db
+        .query((d) =>
+          d
+            .update(schema.formSubmissions)
+            .set({ createdAt: sql`'2026-01-01T00:00:00.123456Z'::timestamptz` })
+            .where(eq(schema.formSubmissions.formId, form.id)),
+        )
+        .pipe(Effect.orDie)
+      const seen: Array<string> = []
+      let cursor: string | undefined
+      do {
+        const input = { teamId: f.acme, formId: form.id, limit: 2, ...(cursor ? { cursor } : {}) }
+        const page = yield* run["forms.submissions"](f.jane, input)
+        seen.push(...page.items.map((item) => item.id))
+        cursor = page.nextCursor ?? undefined
+      } while (cursor)
+      expect(seen).toHaveLength(5)
+      expect(new Set(seen).size).toBe(5)
+    }).pipe(Effect.provide(TestLive)),
+  )
+
   it.effect("purges old spam and expires unconfirmed submissions", () =>
     Effect.gen(function* () {
       const f = yield* Fixture

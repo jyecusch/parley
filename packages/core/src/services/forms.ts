@@ -26,13 +26,13 @@ import {
   TopicNotFound,
 } from "@parley/domain"
 import { userText } from "@parley/errors"
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm"
 import { Context, Effect, Layer } from "effect"
 import type { SqlError } from "effect/sql"
 import { type FormTemplateName, templateContent } from "../forms/templates.ts"
 import type { FormInTeam, SubmissionOfForm } from "../proofs/form-in-team.ts"
 import type { CanManageEmail, CanWriteEmail, CanWriteRecords, MemberOf } from "../proofs/permissions.ts"
-import { decodeCursor, encodeCursor } from "./cursors.ts"
+import { afterCursor, cursorTime, decodeCursor, encodeCursor } from "./cursors.ts"
 import { Encryption } from "./encryption.ts"
 import { FormSubmissions } from "./form-submissions.ts"
 import { classifySqlError } from "./sql-errors.ts"
@@ -592,22 +592,18 @@ export class Forms extends Context.Service<
           Effect.gen(function* () {
             const limit = query.limit ?? 50
             const cursor = query.cursor ? decodeCursor(query.cursor) : undefined
-            const after = cursor
-              ? or(
-                  lt(schema.formSubmissions.createdAt, cursor.at),
-                  and(eq(schema.formSubmissions.createdAt, cursor.at), lt(schema.formSubmissions.id, cursor.id)),
-                )
-              : undefined
             const rows = yield* run(
               db.query((d) =>
                 d
-                  .select()
+                  .select({ row: schema.formSubmissions, cursorAt: cursorTime(schema.formSubmissions.createdAt) })
                   .from(schema.formSubmissions)
                   .where(
                     and(
                       eq(schema.formSubmissions.formId, target.form.value),
                       query.status ? eq(schema.formSubmissions.status, query.status) : undefined,
-                      after,
+                      cursor
+                        ? afterCursor(schema.formSubmissions.createdAt, schema.formSubmissions.id, cursor)
+                        : undefined,
                     ),
                   )
                   .orderBy(desc(schema.formSubmissions.createdAt), desc(schema.formSubmissions.id))
@@ -617,8 +613,8 @@ export class Forms extends Context.Service<
             const page = rows.slice(0, limit)
             const last = page.at(-1)
             return {
-              items: page.map(toSubmission),
-              nextCursor: rows.length > limit && last ? encodeCursor(last.createdAt, last.id) : null,
+              items: page.map(({ row }) => toSubmission(row)),
+              nextCursor: rows.length > limit && last ? encodeCursor(last.cursorAt, last.row.id) : null,
             }
           }),
         locateSubmission: (formId, submissionId) =>

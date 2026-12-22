@@ -232,8 +232,20 @@ describe("filters", () => {
         expect(refused._tag).toBe("InputRejected")
       }
       // A forged cursor starts from the top rather than failing.
-      const page = yield* run["contacts.list"](f.jane, { teamId: f.acme, cursor: btoa("2020-01-01T00:00:00Z|x") })
-      expect(page.items).toBeDefined()
+      yield* run["contacts.create"](f.jane, { teamId: f.acme, firstName: "Ada" })
+      const id = crypto.randomUUID()
+      const forged = [
+        "2020-01-01T00:00:00Z|x",
+        `2020-02-30T00:00:00.000000Z|${id}`,
+        `2020-01-01T25:00:00.000000Z|${id}`,
+        `0000-01-01T00:00:00.000000Z|${id}`,
+        `now|${id}`,
+        `2020-01-01T00:00:00.000000Z|${id}|more`,
+      ]
+      for (const cursor of forged) {
+        const page = yield* run["contacts.list"](f.jane, { teamId: f.acme, cursor: btoa(cursor) })
+        expect(page.items).toHaveLength(1)
+      }
     }).pipe(Effect.provide(CoreLive)),
   )
 })

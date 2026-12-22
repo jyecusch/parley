@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
+import { Database, schema } from "@parley/db"
 import type { ContactId } from "@parley/domain"
 import { Effect } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
@@ -42,6 +43,34 @@ describe("paged lists and selections (D136, D137)", () => {
         contactIds: contacts.items.slice(0, 2).map((contact) => contact.id),
       })
       expect((yield* run["segments.contacts"](f.jane, { teamId: f.acme, segmentId: segment.id })).total).toBe(2)
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("pages and exports every record, even ones changed at the same moment", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const db = yield* Database
+      // More than an export reads at a time, written by one statement, as a change to a selection is.
+      const rows = Array.from({ length: 230 }, () => ({ id: crypto.randomUUID(), teamId: f.acme, name: "Same" }))
+      yield* db.query((d) => d.insert(schema.contacts).values(rows)).pipe(Effect.orDie)
+      yield* db.query((d) => d.insert(schema.companies).values(rows)).pipe(Effect.orDie)
+
+      for (const operation of ["contacts.list", "companies.list"] as const) {
+        const seen: Array<string> = []
+        let cursor: string | undefined
+        do {
+          const page = yield* run[operation](f.jane, { teamId: f.acme, limit: 70, ...(cursor ? { cursor } : {}) })
+          seen.push(...page.items.map((item) => item.id))
+          cursor = page.nextCursor ?? undefined
+        } while (cursor)
+        expect(seen).toHaveLength(rows.length)
+        expect(new Set(seen).size).toBe(rows.length)
+      }
+      for (const operation of ["contacts.export", "companies.export"] as const) {
+        const exported = yield* run[operation](f.jane, { teamId: f.acme })
+        const lines = exported.csv.trimEnd().split("\r\n")
+        expect(lines).toHaveLength(rows.length + 1)
+      }
     }).pipe(Effect.provide(CoreLive)),
   )
 

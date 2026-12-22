@@ -38,7 +38,15 @@ import { activityRow, toActivityEntry } from "./activity.ts"
 import { addressColumns, addressOfRow, normalizeAddress } from "./addresses.ts"
 import { Affiliations } from "./affiliations.ts"
 import { RESTORE_WINDOW_DAYS, SELECTION_CHUNK } from "./contacts.ts"
-import { decodeCursor, decodeOffset, encodeCursor, encodeOffset, MAX_OFFSET } from "./cursors.ts"
+import {
+  afterCursor,
+  cursorTime,
+  decodeCursor,
+  decodeOffset,
+  encodeCursor,
+  encodeOffset,
+  MAX_OFFSET,
+} from "./cursors.ts"
 import { CustomFields } from "./custom-fields.ts"
 import { FileStore, fileUrl } from "./file-store.ts"
 import { checkFilter, filterSql, sortSql } from "./filter-sql.ts"
@@ -507,14 +515,12 @@ export class Companies extends Context.Service<
               run(
                 db.query((d) =>
                   d
-                    .select({ id: schema.companies.id, updatedAt: schema.companies.updatedAt })
+                    .select({ id: schema.companies.id, cursorAt: cursorTime(schema.companies.updatedAt) })
                     .from(schema.companies)
                     .where(
                       and(
                         matching,
-                        cursor
-                          ? sql`(${schema.companies.updatedAt}, ${schema.companies.id}) < (${cursor.at.toISOString()}::timestamptz, ${cursor.id}::uuid)`
-                          : undefined,
+                        cursor ? afterCursor(schema.companies.updatedAt, schema.companies.id, cursor) : undefined,
                       ),
                     )
                     .orderBy(
@@ -543,7 +549,7 @@ export class Companies extends Context.Service<
             nextCursor: more
               ? byPosition
                 ? encodeOffset(offset + limit)
-                : encodeCursor(last.updatedAt, last.id)
+                : encodeCursor(last.cursorAt, last.id)
               : null,
             total,
           }

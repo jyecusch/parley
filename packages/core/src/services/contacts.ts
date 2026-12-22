@@ -33,7 +33,15 @@ import type { RecordOwnerChange } from "../proofs/record-owner.ts"
 import { activityRow, toActivityEntry } from "./activity.ts"
 import { addressColumns, addressOfRow, normalizeAddress } from "./addresses.ts"
 import { Affiliations } from "./affiliations.ts"
-import { decodeCursor, decodeOffset, encodeCursor, encodeOffset, MAX_OFFSET } from "./cursors.ts"
+import {
+  afterCursor,
+  cursorTime,
+  decodeCursor,
+  decodeOffset,
+  encodeCursor,
+  encodeOffset,
+  MAX_OFFSET,
+} from "./cursors.ts"
 import { CustomFields } from "./custom-fields.ts"
 import { FileStore, fileUrl } from "./file-store.ts"
 import { checkFilter, filterSql, sortSql } from "./filter-sql.ts"
@@ -515,14 +523,12 @@ export class Contacts extends Context.Service<
               run(
                 db.query((d) =>
                   d
-                    .select({ id: schema.contacts.id, updatedAt: schema.contacts.updatedAt })
+                    .select({ id: schema.contacts.id, cursorAt: cursorTime(schema.contacts.updatedAt) })
                     .from(schema.contacts)
                     .where(
                       and(
                         matching,
-                        cursor
-                          ? sql`(${schema.contacts.updatedAt}, ${schema.contacts.id}) < (${cursor.at.toISOString()}::timestamptz, ${cursor.id}::uuid)`
-                          : undefined,
+                        cursor ? afterCursor(schema.contacts.updatedAt, schema.contacts.id, cursor) : undefined,
                       ),
                     )
                     .orderBy(
@@ -551,7 +557,7 @@ export class Contacts extends Context.Service<
             nextCursor: more
               ? byPosition
                 ? encodeOffset(offset + limit)
-                : encodeCursor(last.updatedAt, last.id)
+                : encodeCursor(last.cursorAt, last.id)
               : null,
             total,
           }
