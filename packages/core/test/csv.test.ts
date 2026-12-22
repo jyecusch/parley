@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { parseCsv, toCsv } from "@parley/domain"
 import { Effect, Result } from "effect"
-import { CoreLive, implementations as run } from "../src/index.ts"
+import { CoreLive, ImportRunner, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
 
 describe("CSV", () => {
@@ -23,6 +23,210 @@ describe("CSV", () => {
       ["Beta", "Sydney, NSW"],
     ])
   })
+
+  it.effect("reads cells that identify a record or person exactly as written", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const field = yield* run["fields.create"](f.jane, {
+        teamId: f.acme,
+        recordType: "contact",
+        name: "'+Score",
+        type: "number",
+      })
+      const csv = "Email,First name,'+Score,Owner\n'+ana@helio.co,Quoted,'-1,'+Pat\n+ana@helio.co,Plain,2,+Pat\n"
+      const file = {
+        teamId: f.acme,
+        csv,
+        mapping: { Email: "email", "First name": "firstName", "'+Score": `custom:${field.id}`, Owner: "owner" },
+        owners: { "'+Pat": f.jane.userId, "+Pat": null },
+      }
+      const contacts = Effect.map(run["contacts.list"](f.jane, { teamId: f.acme }), ({ items }) =>
+        [...items].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+      )
+      const expected = [
+        { firstName: "Plain", emails: [{ address: "+ana@helio.co" }], custom: { [field.id]: 2 }, ownerId: null },
+        {
+          firstName: "Quoted",
+          emails: [{ address: "'+ana@helio.co" }],
+          custom: { [field.id]: -1 },
+          ownerId: f.jane.userId,
+        },
+      ]
+      expect(yield* run["contacts.import"](f.jane, file)).toMatchObject({ created: 2, failed: [], warnings: [] })
+      expect(yield* contacts).toMatchObject(expected)
+
+      // In the background the file is written out again in parts, and each row finds its own contact.
+      const started = yield* run["imports.start"](f.jane, { ...file, recordType: "contact" })
+      yield* (yield* ImportRunner).drain
+      const finished = yield* run["imports.get"](f.jane, { teamId: f.acme, importId: started.id })
+      expect(finished).toMatchObject({ status: "finished", created: 0, updated: 2, failed: [], warnings: [] })
+      expect(yield* contacts).toMatchObject(expected)
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("keeps custom email values, and values set on every row, exactly as written", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const field = (name: string, type: "email" | "single-select" | "multi-select") =>
+        run["fields.create"](f.jane, {
+          teamId: f.acme,
+          recordType: "contact",
+          name,
+          type,
+          ...(type === "email" ? {} : { options: [{ id: "one", label: "+1" }] }),
+        })
+      const billing = yield* field("Billing email", "email")
+      const guest = yield* field("Guest", "single-select")
+      const guests = yield* field("Guests", "multi-select")
+      const csv = "First name,Billing email\nAna,+ana@helio.co\nBen,'+ana@helio.co\n"
+      yield* run["contacts.import"](f.jane, { teamId: f.acme, csv })
+      const { items } = yield* run["contacts.list"](f.jane, { teamId: f.acme })
+      expect(items.map((contact) => [contact.firstName, contact.custom[billing.id]]).sort()).toEqual([
+        ["Ana", "+ana@helio.co"],
+        ["Ben", "'+ana@helio.co"],
+      ])
+
+      // The guard is only ever in a file: a label given as a value to set must be the option's own.
+      for (const { id } of [guest, guests]) {
+        const refused = run["contacts.import"](f.jane, { teamId: f.acme, csv, set: { [`custom:${id}`]: "'+1" } })
+        expect(yield* Effect.flip(refused)).toMatchObject({
+          _tag: "InputRejected",
+          problems: [{ field: `set.custom:${id}` }],
+        })
+      }
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("reads text with its own quote mark before a plus as if export had added it", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      for (const firstName of ["+Ana", "'+Ana"]) {
+        yield* run["contacts.create"](f.jane, { teamId: f.acme, firstName })
+      }
+      const { csv } = yield* run["contacts.export"](f.jane, { teamId: f.acme })
+      yield* run["contacts.import"](f.bob, { teamId: f.globex, csv })
+      const { items } = yield* run["contacts.list"](f.bob, { teamId: f.globex })
+      expect(items.map((contact) => contact.firstName)).toEqual(["+Ana", "+Ana"])
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("keeps web addresses exactly as written", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const docs = yield* run["fields.create"](f.jane, {
+        teamId: f.acme,
+        recordType: "company",
+        name: "Docs",
+        type: "url",
+      })
+      const csv = "Name,Website,Docs\nHelio,'+user@example.com,'+docs@example.com\n"
+      const result = yield* run["companies.import"](f.jane, { teamId: f.acme, csv })
+      expect(result).toMatchObject({ created: 1, warnings: [] })
+      const { items } = yield* run["companies.list"](f.jane, { teamId: f.acme })
+      expect(items).toMatchObject([
+        { website: "https://'+user@example.com", custom: { [docs.id]: "https://'+docs@example.com" } },
+      ])
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("matches a select label that starts with a quote mark, separators included", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const guest = yield* run["fields.create"](f.jane, {
+        teamId: f.acme,
+        recordType: "contact",
+        name: "Guest",
+        type: "single-select",
+        options: [
+          { id: "plain", label: "+1|VIP" },
+          { id: "quoted", label: "'+1|VIP" },
+          { id: "guarded", label: "+2; VIP" },
+        ],
+      })
+      const csv = "First name,Guest\nAna,+1|VIP\nBen,'+1|VIP\nCy,'+2; VIP\n"
+      const result = yield* run["contacts.import"](f.jane, { teamId: f.acme, csv })
+      expect(result).toMatchObject({ created: 3, warnings: [] })
+      const { items } = yield* run["contacts.list"](f.jane, { teamId: f.acme })
+      expect(items.map((contact) => [contact.firstName, contact.custom[guest.id]]).sort()).toEqual([
+        ["Ana", "plain"],
+        ["Ben", "quoted"],
+        ["Cy", "guarded"],
+      ])
+
+      // Two columns can make up one label.
+      const pair = yield* run["fields.create"](f.jane, {
+        teamId: f.acme,
+        recordType: "contact",
+        name: "Pair",
+        type: "single-select",
+        options: [
+          { id: "plain", label: "+1; VIP" },
+          { id: "quoted", label: "'+1; VIP" },
+          { id: "guarded", label: "+2; VIP" },
+        ],
+      })
+      const split = yield* run["contacts.import"](f.jane, {
+        teamId: f.acme,
+        csv: "First name,A,B\nDi,+1,VIP\nEd,'+1,VIP\nFi,'+2,VIP\n",
+        mapping: { "First name": "firstName", A: `custom:${pair.id}`, B: `custom:${pair.id}` },
+      })
+      expect(split).toMatchObject({ created: 3, warnings: [] })
+      const after = yield* run["contacts.list"](f.jane, { teamId: f.acme })
+      const pairs = after.items.flatMap((contact) =>
+        contact.custom[pair.id] === undefined ? [] : [[contact.firstName, contact.custom[pair.id]]],
+      )
+      expect(pairs.sort()).toEqual([
+        ["Di", "plain"],
+        ["Ed", "quoted"],
+        ["Fi", "guarded"],
+      ])
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("takes the formula guards off its own export: phones, numbers, text and options", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const original = {
+        firstName: "=Ana",
+        lastName: "O'Neil",
+        emails: [{ address: "ana@helio.co" as never }],
+        phones: [{ number: "+61400812337" as never }],
+      }
+      const fieldIn = (principal: typeof f.jane, teamId: typeof f.acme) =>
+        run["fields.create"](principal, { teamId, recordType: "contact", name: "Score", type: "number" })
+      const score = yield* fieldIn(f.jane, f.acme)
+      const theirScore = yield* fieldIn(f.bob, f.globex)
+      const guests = [
+        { id: "one", label: "+1" },
+        { id: "quoted", label: "'+2" },
+      ]
+      const optionsIn = (principal: typeof f.jane, teamId: typeof f.acme) =>
+        run["fields.create"](principal, {
+          teamId,
+          recordType: "contact",
+          name: "Guests",
+          type: "multi-select",
+          options: guests,
+        })
+      const guestsField = yield* optionsIn(f.jane, f.acme)
+      const theirGuests = yield* optionsIn(f.bob, f.globex)
+      yield* run["contacts.create"](f.jane, {
+        teamId: f.acme,
+        ...original,
+        custom: { [score.id]: -5, [guestsField.id]: ["one", "quoted"] },
+      })
+      const { csv } = yield* run["contacts.export"](f.jane, { teamId: f.acme })
+      expect(csv).toContain("'=Ana")
+      expect(csv).toContain("'+61400812337")
+
+      const result = yield* run["contacts.import"](f.bob, { teamId: f.globex, csv })
+      expect(result).toMatchObject({ created: 1, failed: [], warnings: [] })
+      const { items } = yield* run["contacts.list"](f.bob, { teamId: f.globex })
+      expect(items).toMatchObject([
+        { ...original, custom: { [theirScore.id]: -5, [theirGuests.id]: ["one", "quoted"] } },
+      ])
+    }).pipe(Effect.provide(CoreLive)),
+  )
 
   it.effect("refuses a file with a quoted cell that never ends, and imports nothing", () =>
     Effect.gen(function* () {

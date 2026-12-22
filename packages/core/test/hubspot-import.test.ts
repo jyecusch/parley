@@ -113,7 +113,7 @@ describe("importing a HubSpot export", () => {
           "",
           "",
         ],
-      ]).replaceAll("'+", "+")
+      ])
       const [headers = []] = Result.getOrThrow(parseCsv(csv))
       const mapping = {
         ...guessMapping(headers, "contact", []),
@@ -309,7 +309,7 @@ describe("importing a HubSpot export", () => {
           // A private address is never fetched (safeFetch refuses it): a warning, not a failure.
           "https://127.0.0.1/logo.png",
         ],
-      ]).replaceAll("'@", "@")
+      ])
       const [headers = []] = Result.getOrThrow(parseCsv(csv))
       const mapping = guessMapping(headers, "company", [])
       expect(mapping).toMatchObject({

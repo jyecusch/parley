@@ -84,6 +84,13 @@ const cellOfCustom = (field: CustomField, value: CustomValue | undefined): strin
   return String(value)
 }
 
+/**
+ * A cell without the quote mark export puts before =, +, - or @ to stop spreadsheets running it as
+ * a formula. Export writes the names +Ana and '+Ana the same way, so both read as +Ana. Where that
+ * could matter, readAsWritten keeps the cell as it is.
+ */
+const withoutFormulaGuard = (cell: string) => cell.replace(/^'(?=[=+\-@])/, "")
+
 const optionFor = (field: CustomField, label: string) =>
   field.options.find((option) => option.label.toLowerCase() === label.trim().toLowerCase())?.id
 
@@ -343,14 +350,50 @@ const parse = (
     return { headers, rows, mapping: mapping ?? guessMapping(headers, recordType, fields) } satisfies Parsed
   })
 
-/** What each row's mapped cells say, keyed by field. */
-const cellsOf = (parsed: Parsed, row: ReadonlyArray<string>) => {
+/**
+ * Whether a field's cells are read exactly as written, because a quote mark at the start could be
+ * part of the value: '+ana@helio.co and +ana@helio.co are both valid addresses, so taking it off
+ * could update someone else's contact. The same goes for whatever else finds a record or member, and
+ * for web addresses, which export never guards.
+ */
+const readAsWritten = (recordType: RecordType, field: string, custom: CustomField | undefined) =>
+  ["email", "emails", "company", "domains", "owner", "website"].includes(field) ||
+  (recordType === "company" && field === "name") ||
+  custom?.type === "email" ||
+  custom?.type === "url"
+
+/** What each row's mapped cells say, keyed by field, without the formula guards export adds. */
+const cellsOf = (
+  parsed: Parsed,
+  row: ReadonlyArray<string>,
+  recordType: RecordType,
+  fields: ReadonlyArray<CustomField>,
+) => {
   const cells: Record<string, string> = {}
+  const asWritten: Record<string, string> = {}
+  const add = (to: Record<string, string>, field: string, value: string) => {
+    to[field] = to[field] ? `${to[field]}; ${value}` : value
+  }
+  // An option may itself start with a quote mark, so a label that names one as written stays.
+  const namesOption = (custom: CustomField, label = "") => optionFor(custom, label) !== undefined
   parsed.headers.forEach((header, index) => {
     const field = parsed.mapping[header]
-    const value = row[index]?.trim() ?? ""
-    if (field && value !== "") cells[field] = cells[field] ? `${cells[field]}; ${value}` : value
+    const cell = row[index]?.trim() ?? ""
+    if (!field || cell === "") return
+    const custom = fields.find((entry) => `custom:${entry.id}` === field)
+    const keep =
+      readAsWritten(recordType, field, custom) ||
+      (custom?.type === "multi-select" && namesOption(custom, cell.split(/[;|]/)[0]))
+    add(asWritten, field, cell)
+    add(cells, field, keep ? cell : withoutFormulaGuard(cell))
   })
+  // A single-select's label can span several columns, so it's looked up once they're combined.
+  for (const custom of fields) {
+    const written = asWritten[`custom:${custom.id}`]
+    if (written && custom.type === "single-select" && namesOption(custom, written)) {
+      cells[`custom:${custom.id}`] = written
+    }
+  }
   return cells
 }
 
@@ -812,7 +855,7 @@ export const importContactRows = (principal: Principal, teamId: TeamId, slice: F
       const topics = yield* topicColumns(member, parsed.mapping)
 
       // Rows match existing contacts by email, and companies by name, looked up for these rows only.
-      const rowCells = parsed.rows.map((row) => withSet(cellsOf(parsed, row), input.set, fields))
+      const rowCells = parsed.rows.map((row) => withSet(cellsOf(parsed, row, "contact", fields), input.set, fields))
       const byEmail = new Map(yield* contacts.matchEmails(team, [...new Set(rowCells.flatMap(lowerEmailsOf))], canRead))
       const companyNames = rowCells.flatMap((cells) => cells.company?.split(";")[0]?.trim() || [])
       const companyByName = new Map(
@@ -1046,7 +1089,7 @@ export const importCompanyRows = (
       const owners = yield* ownerResolver(member, input.owners)
 
       // Rows match existing companies by domain, then by exact name, looked up for these rows only.
-      const rowCells = parsed.rows.map((row) => withSet(cellsOf(parsed, row), input.set, fields))
+      const rowCells = parsed.rows.map((row) => withSet(cellsOf(parsed, row, "company", fields), input.set, fields))
       const matched = yield* companies.matchKeys(
         team,
         {
