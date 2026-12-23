@@ -11,7 +11,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Context, Duration, Effect, Layer, Ref, Schema } from "effect"
 import { type MergeValues, renderEmail } from "../email/render.ts"
 import { Mailer, type OutgoingEmail, type SentEmail } from "../mail/mailer.ts"
-import { styleSentWith } from "./broadcasts.ts"
+import { styleSentWith, subscriptionSkipReason } from "./broadcasts.ts"
 import { PageSubdomains } from "./page-subdomains.ts"
 import type { SendAs } from "./sending.ts"
 import { classifySqlError } from "./sql-errors.ts"
@@ -84,6 +84,19 @@ export class BroadcastSender extends Context.Service<
         return after < 0 ? teams : [...teams.slice(after), ...teams.slice(0, after)]
       })
 
+      /** Which of these recipients have unsubscribed, bounced or reported spam since the broadcast was queued. */
+      const optedOut = (topicId: string | null, recipientIds: ReadonlyArray<string>) =>
+        db
+          .query((d) => {
+            const reason = subscriptionSkipReason(topicId)
+            return d
+              .select({ id: recipientsTable.id, reason })
+              .from(recipientsTable)
+              .innerJoin(schema.contacts, eq(schema.contacts.id, recipientsTable.contactId))
+              .where(and(inArray(recipientsTable.id, [...recipientIds]), sql`${reason} is not null`))
+          })
+          .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.id, row.reason]))))
+
       const claim = (teamId: string) =>
         db.transaction(
           Effect.gen(function* () {
@@ -153,9 +166,26 @@ export class BroadcastSender extends Context.Service<
             const sender = broadcast.sentAs as SendAs | null
             // The page subdomain was chosen when the broadcast started; a long send asks again.
             const pageOrigin = yield* pages.live(sender?.pageOrigin)
+            const skipped = yield* optedOut(
+              broadcast.topicId,
+              recipients.map((recipient) => recipient.id),
+            )
+            for (const reason of new Set(skipped.values()))
+              yield* db.query((d) =>
+                d
+                  .update(recipientsTable)
+                  .set({ status: "skipped", skipReason: reason, updatedAt: sql`now()` })
+                  .where(
+                    inArray(
+                      recipientsTable.id,
+                      [...skipped].filter(([, why]) => why === reason).map(([id]) => id),
+                    ),
+                  ),
+              )
             const ready: Array<{ recipient: (typeof recipients)[number]; email: OutgoingEmail }> = []
             const failedIds: string[] = []
             for (const recipient of recipients) {
+              if (skipped.has(recipient.id)) continue
               if (!sender || !recipient.address) {
                 failedIds.push(recipient.id)
                 continue
@@ -335,7 +365,7 @@ export class BroadcastSender extends Context.Service<
             Effect.gen(function* () {
               const [broadcast] = yield* db.query((d) =>
                 d
-                  .select({ status: broadcastsTable.status })
+                  .select({ status: broadcastsTable.status, topicId: broadcastsTable.topicId })
                   .from(broadcastsTable)
                   .where(eq(broadcastsTable.id, batch.broadcastId))
                   .for("update"),
@@ -355,7 +385,26 @@ export class BroadcastSender extends Context.Service<
                   .where(owned(batch))
                   .returning(),
               )
-              return started ? { ...started, claimToken: batch.claimToken } : undefined
+              if (!started) return undefined
+              if (!batch.firstAttemptAt) {
+                // A batch can wait after it's prepared, such as over a restart. Nothing has been sent yet,
+                // so when someone in it has opted out, drop it: the rest are prepared again without them.
+                const skipped = yield* optedOut(
+                  broadcast?.topicId ?? null,
+                  recipients.map((recipient) => recipient.id),
+                )
+                if (skipped.size > 0) {
+                  yield* db.query((d) =>
+                    d
+                      .update(recipientsTable)
+                      .set({ batchId: null, batchPosition: null })
+                      .where(eq(recipientsTable.batchId, batch.id)),
+                  )
+                  yield* db.query((d) => d.delete(batchesTable).where(eq(batchesTable.id, batch.id)))
+                  return undefined
+                }
+              }
+              return { ...started, claimToken: batch.claimToken }
             }),
           )
           if (!attempt?.firstAttemptAt) return recipients.length

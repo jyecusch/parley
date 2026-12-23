@@ -306,6 +306,145 @@ describe("durable broadcast delivery", () => {
     }).pipe(withBroadcastQueue, Effect.provide(CoreLive)),
   )
 
+  it.effect("skips whoever opts out while a broadcast is sending, and sends to the rest", () =>
+    Effect.gen(function* () {
+      const f = yield* seed
+      const db = yield* Database
+      const topicId = crypto.randomUUID()
+      yield* db.query((d) => d.insert(schema.topics).values({ id: topicId, teamId: f.acme, name: `News ${topicId}` }))
+      yield* db.query((d) => d.update(schema.broadcasts).set({ topicId }).where(eq(schema.broadcasts.id, f.id)))
+      // The first batch is full, so these wait for the second.
+      yield* db.query((d) =>
+        d.insert(schema.broadcastRecipients).values(
+          Array.from({ length: 99 }, (_, index) => ({
+            id: crypto.randomUUID(),
+            teamId: f.acme,
+            broadcastId: f.id,
+            address: `first-${index}@example.com`,
+            name: `First ${index}`,
+            status: "queued" as const,
+            createdAt: new Date(0),
+          })),
+        ),
+      )
+      const names = ["Everything", "Topic", "Bounced", "Spam", "Stays"] as const
+      const later = names.map((name) => ({ id: crypto.randomUUID(), teamId: f.acme, firstName: name }))
+      yield* db.query((d) => d.insert(schema.contacts).values(later))
+      yield* db.query((d) =>
+        d.insert(schema.broadcastRecipients).values(
+          later.map((contact) => ({
+            id: crypto.randomUUID(),
+            teamId: f.acme,
+            broadcastId: f.id,
+            contactId: contact.id,
+            address: `${contact.firstName.toLowerCase()}@example.com`,
+            name: contact.firstName,
+            status: "queued" as const,
+            createdAt: new Date(Date.now() + 60_000),
+          })),
+        ),
+      )
+      const contactId = (name: (typeof names)[number]) => later[names.indexOf(name)]?.id ?? ""
+      const setStatus = (name: (typeof names)[number], status: "unsubscribed" | "bounced" | "marked-as-spam") =>
+        db.query((d) =>
+          d
+            .update(schema.contacts)
+            .set({ subscriptionStatus: status })
+            .where(eq(schema.contacts.id, contactId(name))),
+        )
+      const calls: DeliverBatchInput[] = []
+      const sender = yield* worker((input) => {
+        calls.push(input)
+        return Effect.succeed(accepted(input))
+      })
+      expect(yield* sender.sendBatch).toBe(100)
+      yield* setStatus("Everything", "unsubscribed")
+      yield* setStatus("Bounced", "bounced")
+      yield* setStatus("Spam", "marked-as-spam")
+      yield* db.query((d) =>
+        d.insert(schema.topicUnsubscribes).values({ teamId: f.acme, contactId: contactId("Topic"), topicId }),
+      )
+      yield* sender.drain
+      expect(calls.map((input) => input.count)).toEqual([100, 1])
+      expect(calls[1]?.payload).toContain("stays@example.com")
+      const result = yield* state(f.id)
+      const outcome = (name: string) => {
+        const found = result.recipients.find((recipient) => recipient.name === name)
+        return [found?.status, found?.skipReason]
+      }
+      expect(names.map(outcome)).toEqual([
+        ["skipped", "unsubscribed"],
+        ["skipped", "unsubscribed-from-topic"],
+        ["skipped", "bounced"],
+        ["skipped", "marked-as-spam"],
+        ["sent", null],
+      ])
+      const report = yield* run["broadcasts.get"](f.jane, { teamId: f.acme, broadcastId: f.id as never })
+      expect(report.status).toBe("sent")
+      expect(report.counts).toMatchObject({ sent: 101, skipped: 4, queued: 0 })
+    }).pipe(withBroadcastQueue, Effect.provide(CoreLive)),
+  )
+
+  for (const attempted of [false, true])
+    it.effect(
+      attempted
+        ? "replays an attempted batch whole after someone in it unsubscribes"
+        : "prepares a never-attempted batch again without whoever unsubscribed while it waited",
+      () =>
+        Effect.gen(function* () {
+          const f = yield* seed
+          const db = yield* Database
+          yield* db.query((d) =>
+            d.insert(schema.broadcastRecipients).values({
+              id: crypto.randomUUID(),
+              teamId: f.acme,
+              broadcastId: f.id,
+              address: "grace@example.com",
+              name: "Grace",
+              status: "queued",
+            }),
+          )
+          const calls: DeliverBatchInput[] = []
+          const sender = yield* worker((input) => {
+            calls.push(input)
+            return calls.length === 1
+              ? Effect.fail(new EmailServiceUnavailable({ cause: "Lost response" }))
+              : Effect.succeed(accepted(input))
+          })
+          yield* sender.sendBatch
+          // Without a first attempt, the batch is as a worker that stopped before dispatching leaves it.
+          if (!attempted)
+            yield* db.query((d) =>
+              d
+                .update(schema.broadcastBatches)
+                .set({ firstAttemptAt: null, attempts: 0 })
+                .where(eq(schema.broadcastBatches.broadcastId, f.id)),
+            )
+          yield* db.query((d) =>
+            d
+              .update(schema.contacts)
+              .set({ subscriptionStatus: "unsubscribed" })
+              .where(eq(schema.contacts.id, f.contactId)),
+          )
+          yield* due(f.id)
+          yield* sender.drain
+          expect(calls).toHaveLength(2)
+          const result = yield* state(f.id)
+          const ada = result.recipients.find((recipient) => recipient.contactId === f.contactId)
+          expect(result.recipients.find((recipient) => recipient.name === "Grace")?.status).toBe("sent")
+          expect(result.batches).toHaveLength(1)
+          if (attempted) {
+            expect(calls[1]?.payload).toBe(calls[0]?.payload)
+            expect(calls[1]?.idempotencyKey).toBe(calls[0]?.idempotencyKey)
+            expect(ada?.status).toBe("sent")
+          } else {
+            expect(calls[1]?.payload).not.toContain("ada@example.com")
+            expect(calls[1]?.idempotencyKey).not.toBe(calls[0]?.idempotencyKey)
+            expect(ada).toMatchObject({ status: "skipped", skipReason: "unsubscribed", batchId: null })
+          }
+        }).pipe(withBroadcastQueue, Effect.provide(CoreLive)),
+    )
+
   it.effect("drains another queued team after finishing a cleanup-only team", () =>
     Effect.gen(function* () {
       const first = yield* seed

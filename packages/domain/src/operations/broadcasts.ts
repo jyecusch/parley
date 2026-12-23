@@ -255,7 +255,7 @@ export const testSendBroadcast = defineTeamOperation({
 export const sendBroadcast = defineTeamOperation({
   name: "broadcasts.send",
   description:
-    "Send a draft to its segment now. Recipients are fixed at this moment: subscribed contacts with an email address (and still subscribed to its topic). This can't be undone, though the rest of the sending can be canceled. Only send to people who agreed to get it.",
+    "Send a draft to its segment now. Recipients are fixed at this moment: subscribed contacts with an email address (and still subscribed to its topic). Emails go out in batches: anyone who unsubscribes before the first attempt to send their batch is skipped, but later than that they may still get it. This can't be undone, though the rest of the sending can be canceled. Only send to people who agreed to get it.",
   input: Schema.Struct(OneBroadcast),
   output: Broadcast,
   errors: [

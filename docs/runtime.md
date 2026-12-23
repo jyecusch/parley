@@ -19,6 +19,8 @@ When upgrading from the pre-batch broadcast worker, stop old workers before appl
 
 [`BroadcastSender`](../packages/core/src/services/broadcast-sender.ts) persists exact provider requests before dispatch. A batch's saved payload, recipient membership/order, provider identity, and UUID idempotency key must stay stable across replay. Do not rerender an in-flight batch from current settings or contact data.
 
+Recipients are fixed when sending starts, but check their subscriptions again when preparing a batch and before its first dispatch, and skip whoever has opted out. A batch that has never been dispatched may be dropped and prepared again; one that may have been dispatched must be replayed whole, even if someone in it has since unsubscribed.
+
 Claim work with a fresh claim token and a lease. Fence dispatch bookkeeping, completion, retry, and terminal writes with the current token and live lease, using the database clock. An expired worker must not overwrite a new owner's outcome or append duplicate activity.
 
 Record the first possible dispatch before calling the provider. Replay the same bytes and key only inside the persisted provider-protection deadline, checked again after pacing. A changed provider identity or expired protection window stops automatic replay and produces an unknown outcome. A lost response is not evidence that no email was accepted.

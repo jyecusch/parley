@@ -64,6 +64,26 @@ export const styleSentWith = (sentAs: unknown): RenderStyle => ({
   ...(sentAs as SentAs | null | undefined)?.style,
 })
 
+/**
+ * SQL for why a row of "contacts" can't be sent a broadcast on this topic, or null when it can. On an
+ * opt-out topic that's whoever left it; on an opt-in topic, whoever hasn't joined it (D149).
+ */
+export const subscriptionSkipReason = (topicId: string | null) => {
+  const offTopic = topicId
+    ? sql`when case
+        when (select t.mode from "topics" t where t.id = ${topicId}) = 'opt-in'
+          then not exists (select 1 from "topic_subscribers" m
+            where m.contact_id = "contacts"."id" and m.topic_id = ${topicId})
+        else exists (select 1 from "topic_unsubscribes" u
+          where u.contact_id = "contacts"."id" and u.topic_id = ${topicId}) end
+        then 'unsubscribed-from-topic'`
+    : sql``
+  return sql<SkipReason | null>`case
+    when "contacts"."subscription_status" <> 'subscribed' then "contacts"."subscription_status"
+    ${offTopic}
+    else null end`
+}
+
 const COUNT_KEY: Readonly<Record<RecipientStatus, keyof BroadcastCounts>> = {
   queued: "queued",
   sent: "sent",
@@ -351,16 +371,6 @@ export class Broadcasts extends Context.Service<
                   )
                   .pipe(Effect.map((result) => result.rows))
                 if (locked?.status !== "draft") return 0
-                // Who isn't on the topic: opt-out topics, those who left it; opt-in topics, everyone
-                // who hasn't joined it (D149).
-                const topicJoin = topicId
-                  ? sql`left join lateral (select "contacts"."id" as contact_id where case
-                      when (select t.mode from "topics" t where t.id = ${topicId}) = 'opt-in'
-                        then not exists (select 1 from "topic_subscribers" m
-                          where m.contact_id = "contacts"."id" and m.topic_id = ${topicId})
-                      else exists (select 1 from "topic_unsubscribes" u
-                          where u.contact_id = "contacts"."id" and u.topic_id = ${topicId}) end) tu on true`
-                  : sql`left join (select null::uuid as contact_id) tu on false`
                 yield* db.query((d) =>
                   d.execute(sql`
                     insert into "broadcast_recipients"
@@ -372,15 +382,8 @@ export class Broadcasts extends Context.Service<
                         'last_name', coalesce("contacts"."last_name", ''),
                         'email', coalesce(e.address, ''),
                         'company', coalesce(co.name, '')),
-                      case
-                        when e.address is null or "contacts"."subscription_status" <> 'subscribed'
-                          or tu.contact_id is not null then 'skipped'
-                        else 'queued' end,
-                      case
-                        when e.address is null then 'no-email'
-                        when "contacts"."subscription_status" <> 'subscribed' then "contacts"."subscription_status"
-                        when tu.contact_id is not null then 'unsubscribed-from-topic'
-                        else null end
+                      case when skip.reason is null then 'queued' else 'skipped' end,
+                      skip.reason
                     from "contacts"
                     left join lateral (
                       select ce.address from "contact_emails" ce
@@ -390,7 +393,9 @@ export class Broadcasts extends Context.Service<
                       select c2.name from "affiliations" a join "companies" c2 on c2.id = a.company_id
                       where a.contact_id = "contacts"."id" and c2.deleted_at is null
                       order by a.created_at asc limit 1) co on true
-                    ${topicJoin}
+                    cross join lateral (
+                      select case when e.address is null then 'no-email'
+                        else ${subscriptionSkipReason(topicId)} end as reason) skip
                     where "contacts"."team_id" = ${teamId} and "contacts"."deleted_at" is null and (${scope.where})
                   `),
                 )
