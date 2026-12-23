@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
+import { Database, schema } from "@parley/db"
 import { type ContactId, createContact, type TeamId } from "@parley/domain"
 import { Effect, Schema } from "effect"
 import { CoreLive, classifyDecodeError, implementations } from "../src/index.ts"
@@ -135,13 +136,19 @@ describe("contacts operations", () => {
     }).pipe(Effect.provide(CoreLive)),
   )
 
-  it.effect("keeps ids opaque: an unknown id is simply not found", () =>
+  it.effect("matches only the exact stored contact id and treats other spellings as missing", () =>
     Effect.gen(function* () {
       const f = yield* Fixture
-      const error = yield* run["contacts.get"](f.jane, { teamId: f.acme, contactId: "not-a-uuid" as ContactId }).pipe(
-        Effect.flip,
-      )
-      expect(error._tag).toBe("ContactNotFound")
+      const db = yield* Database
+      // Postgres can store UUIDs without version or variant bits.
+      const id = `abcdef00-0000-0000-0000-${crypto.randomUUID().slice(-12)}`
+      yield* db.query((d) => d.insert(schema.contacts).values({ id, teamId: f.acme, firstName: "Ana" }))
+      const get = (contactId: string) =>
+        run["contacts.get"](f.jane, { teamId: f.acme, contactId: contactId as ContactId })
+      expect((yield* get(id)).id).toBe(id)
+      for (const other of ["not-a-uuid", id.toUpperCase(), id.replaceAll("-", "")]) {
+        expect((yield* get(other).pipe(Effect.flip))._tag).toBe("ContactNotFound")
+      }
     }).pipe(Effect.provide(CoreLive)),
   )
 })

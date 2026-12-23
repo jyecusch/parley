@@ -20,6 +20,7 @@ import type { SavedViewEditable } from "../proofs/saved-view.ts"
 import { CustomFields } from "./custom-fields.ts"
 import { checkFilter } from "./filter-sql.ts"
 import { classifySqlError } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 const EMPTY: Filter = { match: "all", conditions: [] }
 
@@ -108,7 +109,7 @@ export class SavedViews extends Context.Service<
         select(and(visible(member), recordType ? eq(schema.savedViews.recordType, recordType) : undefined))
 
       const locate = <P, T>(member: MemberOf<P, T>, viewId: SavedViewId) =>
-        Effect.map(select(and(visible(member), sql`${schema.savedViews.id}::text = ${viewId}`)), ([view]) => view)
+        Effect.map(select(and(visible(member), uuidEquals(schema.savedViews.id, viewId))), ([view]) => view)
 
       const create = <P, T>(
         member: MemberOf<P, T>,

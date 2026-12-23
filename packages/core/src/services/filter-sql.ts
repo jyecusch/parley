@@ -11,8 +11,9 @@ import {
   type Sort,
 } from "@parley/domain"
 import { userText } from "@parley/errors"
-import { type SQL, sql } from "drizzle-orm"
+import { inArray, type SQL, sql } from "drizzle-orm"
 import { Effect } from "effect"
+import { isCanonicalUuid } from "./uuid-sql.ts"
 
 /**
  * Compiles filters (D59) to SQL for contacts and companies. It mirrors `matchesFilter` in the domain
@@ -229,9 +230,11 @@ const contactCondition = (condition: FilterCondition, info: FilterFieldInfo): SQ
           where a.contact_id = "contacts"."id" and co.deleted_at is null and ${extra})`
       switch (condition.operator) {
         case "is-any-of":
-          return live(sql`a.company_id::text = any(${textArray(condition.value)})`)
-        case "is-none-of":
-          return sql`not ${live(sql`a.company_id::text = any(${textArray(condition.value)})`)}`
+        case "is-none-of": {
+          const ids = Array.isArray(condition.value) ? condition.value.filter(isCanonicalUuid) : []
+          const matches = live(inArray(sql`a.company_id`, ids))
+          return condition.operator === "is-any-of" ? matches : sql`not ${matches}`
+        }
         case "is-empty":
           return sql`not ${live(sql`true`)}`
         case "is-not-empty":

@@ -9,6 +9,7 @@ import type { CanReadRecords, CanWriteRecords } from "../proofs/permissions.ts"
 import type { Named } from "../proofs/proof.ts"
 import type { RecordInTeam } from "../proofs/record-in-team.ts"
 import { classifySqlError } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 /** Notes on deleted records are hidden with them (D30). */
 const onLiveRecord: SQL = sql`(
@@ -78,7 +79,7 @@ export class Notes extends Context.Service<
 
       const locate = <P, T>(team: Named<T, TeamId>, noteId: NoteId, _access: CanReadRecords<P, T>) =>
         Effect.map(
-          select(and(eq(schema.notes.teamId, team.value), sql`${schema.notes.id}::text = ${noteId}`)),
+          select(and(eq(schema.notes.teamId, team.value), uuidEquals(schema.notes.id, noteId))),
           ([note]) => note,
         )
 
