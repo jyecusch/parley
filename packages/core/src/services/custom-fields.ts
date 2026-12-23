@@ -24,6 +24,7 @@ import type { CustomFieldInTeam } from "../proofs/custom-field-in-team.ts"
 import type { CanManageFields, CanReadRecords } from "../proofs/permissions.ts"
 import type { Named } from "../proofs/proof.ts"
 import { classifySqlError, isUniqueViolation } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 const NAMES_KEY = "custom_fields_team_id_record_type_name_key"
 
@@ -197,9 +198,7 @@ export class CustomFields extends Context.Service<
               d
                 .select()
                 .from(schema.customFields)
-                .where(
-                  and(eq(schema.customFields.teamId, team.value), sql`${schema.customFields.id}::text = ${fieldId}`),
-                ),
+                .where(and(eq(schema.customFields.teamId, team.value), uuidEquals(schema.customFields.id, fieldId))),
             ),
           ),
           ([row]) => (row ? summarize(row) : undefined),

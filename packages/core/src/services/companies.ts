@@ -53,6 +53,7 @@ import { FileStore, fileUrl } from "./file-store.ts"
 import { checkFilter, filterSql, sortSql } from "./filter-sql.ts"
 import { uniqueProfiles } from "./social-profiles.ts"
 import { classifySqlError, isUniqueViolation } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 export interface CompanyQuery {
   readonly search?: string | undefined
@@ -861,7 +862,7 @@ export class Companies extends Context.Service<
                 .where(
                   and(
                     eq(schema.companies.teamId, team.value),
-                    sql`${schema.companies.id}::text = ${companyId}`,
+                    uuidEquals(schema.companies.id, companyId),
                     state === "live"
                       ? isNull(schema.companies.deletedAt)
                       : or(

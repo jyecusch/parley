@@ -48,6 +48,7 @@ import { FileStore, fileUrl } from "./file-store.ts"
 import { checkFilter, filterSql, sortSql } from "./filter-sql.ts"
 import { uniqueProfiles } from "./social-profiles.ts"
 import { classifySqlError, isUniqueViolation } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 /** Deleted contacts can be restored for this long, then they're purged (D30). */
 export const RESTORE_WINDOW_DAYS = 30
@@ -869,7 +870,7 @@ export class Contacts extends Context.Service<
                 .where(
                   and(
                     eq(schema.contacts.teamId, team.value),
-                    sql`${schema.contacts.id}::text = ${contactId}`,
+                    uuidEquals(schema.contacts.id, contactId),
                     state === "live"
                       ? isNull(schema.contacts.deletedAt)
                       : or(

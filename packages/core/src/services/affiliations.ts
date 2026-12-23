@@ -22,6 +22,7 @@ import type { Named } from "../proofs/proof.ts"
 import { activityRow } from "./activity.ts"
 import { fileUrl } from "./file-store.ts"
 import { classifySqlError } from "./sql-errors.ts"
+import { uuidEquals } from "./uuid-sql.ts"
 
 /** A record named as it is now, for activity on the other side of an affiliation. */
 export interface RecordRef {
@@ -164,7 +165,7 @@ export class Affiliations extends Context.Service<
 
       const byId = (teamId: TeamId, id: string) =>
         Effect.flatMap(
-          run(select(and(eq(schema.affiliations.teamId, teamId), sql`${schema.affiliations.id}::text = ${id}`))),
+          run(select(and(eq(schema.affiliations.teamId, teamId), eq(schema.affiliations.id, id)))),
           ([row]) => (row ? Effect.succeed(summarize(row)) : Effect.die(`affiliation ${id} vanished`)),
         )
 
@@ -239,9 +240,7 @@ export class Affiliations extends Context.Service<
       const locate = <P, T>(team: Named<T, TeamId>, affiliationId: AffiliationId, _access: CanReadRecords<P, T>) =>
         Effect.map(
           run(
-            select(
-              and(eq(schema.affiliations.teamId, team.value), sql`${schema.affiliations.id}::text = ${affiliationId}`),
-            ),
+            select(and(eq(schema.affiliations.teamId, team.value), uuidEquals(schema.affiliations.id, affiliationId))),
           ),
           ([row]) => (row ? summarize(row) : undefined),
         )
