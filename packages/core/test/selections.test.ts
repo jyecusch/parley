@@ -1,6 +1,8 @@
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { Database, schema } from "@parley/db"
 import type { ContactId } from "@parley/domain"
+import { is, type SQLWrapper, sql } from "drizzle-orm"
+import { PgSelectBase } from "drizzle-orm/pg-core"
 import { Effect } from "effect"
 import { CoreLive, implementations as run } from "../src/index.ts"
 import { Fixture } from "./fixture.ts"
@@ -70,6 +72,53 @@ describe("paged lists and selections (D136, D137)", () => {
         const exported = yield* run[operation](f.jane, { teamId: f.acme })
         const lines = exported.csv.trimEnd().split("\r\n")
         expect(lines).toHaveLength(rows.length + 1)
+      }
+    }).pipe(Effect.provide(CoreLive)),
+  )
+
+  it.effect("reads the default order from an index, without sorting", () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture
+      const db = yield* Database
+      for (const name of ["One", "Two"]) {
+        yield* run["contacts.create"](f.jane, { teamId: f.acme, firstName: name })
+        yield* run["companies.create"](f.jane, { teamId: f.acme, name })
+      }
+      // Keeps the queries the lists make, to ask Postgres how it would run them.
+      const made: Array<SQLWrapper> = []
+      const query = db.query
+      const spy = vi.spyOn(db, "query").mockImplementation((build) =>
+        query((d) => {
+          const built = build(d)
+          if (is(built, PgSelectBase)) made.push(built)
+          return built
+        }),
+      )
+      for (const operation of ["contacts.list", "companies.list"] as const) {
+        const first = yield* run[operation](f.jane, { teamId: f.acme, limit: 1 })
+        yield* run[operation](f.jane, { teamId: f.acme, limit: 1, cursor: first.nextCursor ?? "" })
+      }
+      spy.mockRestore()
+
+      const plans: Array<string> = []
+      for (const list of made) {
+        const plan = yield* db
+          .transaction(
+            Effect.gen(function* () {
+              // So few rows are quicker to sort, so sort only if no index has them in order.
+              yield* db.query((d) => d.execute(sql`set local enable_sort = off`))
+              return yield* db.query((d) => d.execute(sql`explain ${list.getSQL()}`))
+            }),
+          )
+          .pipe(Effect.orDie)
+        plans.push(JSON.stringify(plan.rows))
+      }
+      // Two pages of each list.
+      for (const table of ["contacts", "companies"]) {
+        const ordered = plans.filter(
+          (plan) => plan.includes(`${table}_team_id_updated_at_idx`) && !plan.includes("Sort"),
+        )
+        expect(ordered).toHaveLength(2)
       }
     }).pipe(Effect.provide(CoreLive)),
   )

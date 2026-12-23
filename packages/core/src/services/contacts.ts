@@ -22,7 +22,7 @@ import {
   type UserId,
 } from "@parley/domain"
 import { DisplayName, EchoedInput, userText } from "@parley/errors"
-import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, eq, ilike, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
 import { Context, Effect, Layer } from "effect"
 import type { SqlError } from "effect/sql"
 import type { Principal } from "../principal.ts"
@@ -41,6 +41,7 @@ import {
   encodeCursor,
   encodeOffset,
   MAX_OFFSET,
+  newestFirst,
 } from "./cursors.ts"
 import { CustomFields } from "./custom-fields.ts"
 import { FileStore, fileUrl } from "./file-store.ts"
@@ -534,7 +535,7 @@ export class Contacts extends Context.Service<
                     .orderBy(
                       ...(query.sort
                         ? [sortSql("contact", query.sort, fields)]
-                        : [desc(schema.contacts.updatedAt), desc(schema.contacts.id)]),
+                        : [newestFirst(schema.contacts.updatedAt, schema.contacts.id)]),
                     )
                     .limit(limit + 1)
                     .offset(offset),

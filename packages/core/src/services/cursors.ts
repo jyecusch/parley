@@ -46,6 +46,13 @@ export const decodeCursor = (cursor: string): Cursor | undefined => {
 export const afterCursor = (time: AnyPgColumn, id: AnyPgColumn, cursor: Cursor) =>
   sql`(${time}, ${id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
 
+/**
+ * Newest first, then by id: the order afterCursor pages in, for a list with an index on these
+ * columns made with .desc(). Drizzle makes that index with nulls last, and Postgres only reads an
+ * index in order for a query that says the same, even when the columns are never null.
+ */
+export const newestFirst = (time: AnyPgColumn, id: AnyPgColumn) => sql`${time} desc nulls last, ${id} desc nulls last`
+
 export const encodeOffset = (offset: number) => btoa(`o:${offset}`)
 
 export const decodeOffset = (cursor: string | undefined): number => {

@@ -46,6 +46,7 @@ import {
   encodeCursor,
   encodeOffset,
   MAX_OFFSET,
+  newestFirst,
 } from "./cursors.ts"
 import { CustomFields } from "./custom-fields.ts"
 import { FileStore, fileUrl } from "./file-store.ts"
@@ -526,7 +527,7 @@ export class Companies extends Context.Service<
                     .orderBy(
                       ...(query.sort
                         ? [sortSql("company", query.sort, fields)]
-                        : [desc(schema.companies.updatedAt), desc(schema.companies.id)]),
+                        : [newestFirst(schema.companies.updatedAt, schema.companies.id)]),
                     )
                     .limit(limit + 1)
                     .offset(offset),
